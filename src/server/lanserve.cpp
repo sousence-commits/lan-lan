@@ -622,7 +622,16 @@ int main(int argc, char** argv){
     #endif
 
     if(!node.start()){
-        std::cerr<<"[lanserve] 核心节点启动失败\n";
+        // 打印具体失败原因（事件队列里记录了详细日志：监听端口失败 / WSAStartup 失败）
+        std::vector<Event> evs;
+        node.pollEvents(evs);
+        for(const auto& e : evs){
+            if(e.type==EvType::Log) std::cerr<<"[lanserve] "<<e.text<<"\n";
+        }
+        std::cerr<<"[lanserve] 核心节点启动失败\n"
+                 <<"  常见原因：服务端口 "<<cfg.servicePort<<" 已被占用\n"
+                 <<"  （上一轮服务窗口未关闭 / 重复启动 / 其他程序占用该端口）\n"
+                 <<"  请关闭旧实例后重试\n";
         return 1;
     }
     std::cout<<"[lanserve] 网页版服务启动\n"
