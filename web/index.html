@@ -26,12 +26,12 @@
   <div class="main">
     <aside class="peers-panel">
       <div class="panel-head">
-        <span>在线节点</span>
+        <span>朋友列表</span>
         <span class="count-badge" id="peerCount">0</span>
-        <button class="icon-btn" id="refreshBtn" title="刷新在线列表">⟳</button>
+        <button class="icon-btn" id="refreshBtn" title="刷新朋友列表">⟳</button>
       </div>
       <div class="peer-list" id="peerList">
-        <div class="peer-empty">暂无在线节点<br><small>等待其它电脑加入…</small></div>
+        <div class="peer-empty">暂无朋友<br><small>等待其它电脑加入局域网…</small></div>
       </div>
       <div class="panel-foot">
         <span id="connState">● 已连接</span>
@@ -42,17 +42,14 @@
       <div class="chat-head">
         <div class="chat-avatar" id="chatAvatar"><span>?</span></div>
         <div class="chat-meta">
-          <div class="chat-name" id="chatName">未选择节点</div>
-          <div class="chat-ip" id="chatIp">点击左侧节点开始聊天 / 传文件</div>
+          <div class="chat-name" id="chatName">未选择朋友</div>
+          <div class="chat-ip" id="chatIp">点击左侧朋友开始聊天 / 传文件</div>
         </div>
       </div>
 
       <div class="chat-messages" id="chatMessages">
-        <div class="msg-empty">选择一个节点，即可聊天或拖拽文件发送</div>
+        <div class="msg-empty">选择一个朋友，即可聊天或拖拽文件发送</div>
       </div>
-
-      <!-- 传输进度条区 -->
-      <div class="transfer-area" id="transferArea" hidden></div>
 
       <div class="chat-input">
         <div class="file-bar">
@@ -61,7 +58,7 @@
           <span class="drop-hint" id="dropHint">拖拽文件到窗口即可发送</span>
         </div>
         <div class="input-row">
-          <textarea id="msgInput" rows="1" placeholder="输入消息，回车发送…"></textarea>
+          <textarea id="msgInput" rows="4" placeholder="输入消息… 回车发送，Shift+回车 换行"></textarea>
           <button class="send-btn" id="sendBtn">发送</button>
         </div>
       </div>
@@ -76,6 +73,9 @@
         <div class="offer-row"><span class="k">来自</span><span class="v" id="offerPeer"></span></div>
         <div class="offer-row"><span class="k">文件</span><span class="v" id="offerName"></span></div>
         <div class="offer-row"><span class="k">大小</span><span class="v" id="offerSize"></span></div>
+        <div class="offer-row offer-dest-row"><span class="k">保存到</span>
+          <select class="dest-select" id="offerDest"></select>
+        </div>
       </div>
       <div class="offer-actions">
         <button class="btn-reject" id="offerReject">拒绝</button>

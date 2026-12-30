@@ -1,6 +1,7 @@
 /* 局域网通信 · 网页前端逻辑
- * 浏览器只是"遥控器"：真正的文件传输由本机 C++ 服务并行多流搬运，速度不受浏览器影响。
+ * 浏览器只是"遥控器"：真正的文件传输由本机 Go 服务并行多流搬运，速度不受浏览器影响。
  * 实时事件走 SSE（/api/events），动作走 REST（/api/...）。
+ * 聊天记录由服务端持久化到本地（data/chat.jsonl），选朋友时自动加载历史。
  */
 'use strict';
 
@@ -8,12 +9,14 @@
 let self = null;
 let peers = {};            // key -> peer
 let selectedKey = null;
-let messages = {};         // key -> [ {dir:'in'|'out', kind:'text'|'file', text, name, size, time} ]
+let messages = {};         // key -> [ {dir, kind, text, name, size, time, fileId, status, reason} ]
 let unread = {};           // key -> count
 let transfers = {};        // fileId -> {name, transferred, total, dir, status, reason}
 let offers = {};           // fileId -> {name, size, peerKey, peerName}
 let offerQueue = [];       // 待展示的文件 offer（fileId 顺序）
 let offerShown = false;
+let historyLoaded = {};    // key -> 是否已加载过本地历史
+let dests = null;          // 可选保存目录缓存
 let es = null;
 
 const $ = (id)=>document.getElementById(id);
@@ -25,6 +28,7 @@ function avatarChar(name){ const t=(name||'?').trim(); return t? t.charAt(0).toU
 function fmtSize(b){ const u=['B','KB','MB','GB','TB']; let i=0,v=b; while(v>=1024&&i<4){v/=1024;i++;} return v.toFixed(v>=100||i===0?0:1)+' '+u[i]; }
 function fmtTime(d){ return new Date(d).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}); }
 function esc(s){ const d=document.createElement('div'); d.textContent=s; return d.innerHTML; }
+function shortLabel(p){ const parts=String(p).split(/[\\/]/); const b=parts[parts.length-1]; return b||p; }
 
 function toast(msg, isErr){
   const wrap=$('toastWrap');
@@ -36,13 +40,13 @@ function toast(msg, isErr){
   setTimeout(()=>{ t.classList.remove('show'); setTimeout(()=>t.remove(),300); }, 3200);
 }
 
-// ===================== 渲染：peer 列表 =====================
+// ===================== 渲染：朋友列表 =====================
 function renderPeers(){
   const list=$('peerList');
   const keys=Object.keys(peers);
   $('peerCount').textContent=keys.length;
   if(keys.length===0){
-    list.innerHTML='<div class="peer-empty">暂无在线节点<br><small>等待其它电脑加入…</small></div>';
+    list.innerHTML='<div class="peer-empty">暂无朋友<br><small>等待其它电脑加入局域网…</small></div>';
     return;
   }
   keys.sort((a,b)=>(peers[b].online?1:0)-(peers[a].online?1:0) || String(peers[a].name).localeCompare(String(peers[b].name)));
@@ -69,11 +73,11 @@ function renderChat(){
   const box=$('chatMessages');
   const p=selectedKey? peers[selectedKey]:null;
   if(!p){
-    $('chatName').textContent='未选择节点';
-    $('chatIp').textContent='点击左侧节点开始聊天 / 传文件';
+    $('chatName').textContent='未选择朋友';
+    $('chatIp').textContent='点击左侧朋友开始聊天 / 传文件';
     $('chatAvatar').style.background='var(--accent)';
     $('chatAvatar').innerHTML='<span>?</span>';
-    box.innerHTML='<div class="msg-empty">选择一个节点，即可聊天或拖拽文件发送</div>';
+    box.innerHTML='<div class="msg-empty">选择一个朋友，即可聊天或拖拽文件发送</div>';
     $('sendBtn').disabled=true;
     return;
   }
@@ -86,56 +90,89 @@ function renderChat(){
   if(msgs.length===0){ box.innerHTML='<div class="msg-empty">还没有消息，发一句或拖个文件试试</div>'; return; }
   box.innerHTML='';
   const selfName=self? self.name : '';
-  msgs.forEach(m=>{
-    const row=document.createElement('div'); row.className='msg-row '+(m.dir==='in'?'in':'out');
-    const av=document.createElement('div'); av.className='msg-avatar';
-    av.style.background=avatarColor(m.dir==='in'? p.name : selfName);
-    av.textContent=avatarChar(m.dir==='in'? p.name : selfName);
-    const bubble=document.createElement('div'); bubble.className='msg-bubble';
-    if(m.kind==='file'){
-      const f=document.createElement('div'); f.className='msg-file';
-      const ic=document.createElement('span'); ic.className='ficon'; ic.textContent='📄';
-      const fn=document.createElement('div');
-      const nm=document.createElement('div'); nm.className='fname'; nm.textContent=m.name;
-      const sz=document.createElement('div'); sz.className='fsize'; sz.textContent=fmtSize(m.size||0);
-      fn.appendChild(nm); fn.appendChild(sz); f.appendChild(ic); f.appendChild(fn);
-      bubble.appendChild(f);
-    }else{
-      bubble.textContent=m.text;
-    }
-    const meta=document.createElement('div'); meta.className='msg-meta'; meta.textContent=fmtTime(m.time);
-    if(m.dir==='out'){ row.appendChild(meta); row.appendChild(bubble); row.appendChild(av); }
-    else { row.appendChild(av); row.appendChild(bubble); row.appendChild(meta); }
-    box.appendChild(row);
-  });
+  msgs.forEach(m=>{ box.appendChild(buildMsgRow(m, p.name, selfName)); });
   box.scrollTop=box.scrollHeight;
 }
 
-// ===================== 渲染：传输进度 =====================
-function renderTransfers(){
-  const area=$('transferArea');
-  const ids=Object.keys(transfers);
-  if(ids.length===0){ area.hidden=true; area.innerHTML=''; return; }
-  area.hidden=false; area.innerHTML='';
-  ids.forEach(id=>{
-    const t=transfers[id];
-    const row=document.createElement('div'); row.className='transfer-item';
-    if(t.status==='done') row.classList.add('done');
-    if(t.status==='fail') row.classList.add('fail');
-    const nm=document.createElement('div'); nm.className='tname';
-    nm.textContent=(t.dir==='in'?'⬇ 收 ':'⬆ 发 ')+(t.name||'');
-    const bar=document.createElement('div'); bar.className='tbar';
-    const fill=document.createElement('div'); fill.className='tfill';
-    const pct=t.total? Math.min(100, Math.round(t.transferred/t.total*100)) : 0;
-    fill.style.width=pct+'%';
-    bar.appendChild(fill);
-    const tp=document.createElement('div'); tp.className='tpct';
-    if(t.status==='done') tp.textContent='✓ 完成 '+fmtSize(t.total);
-    else if(t.status==='fail') tp.textContent='✗ '+(t.reason||'失败');
-    else tp.textContent=pct+'%  '+fmtSize(t.transferred)+' / '+fmtSize(t.total);
-    row.appendChild(nm); row.appendChild(bar); row.appendChild(tp);
-    area.appendChild(row);
-  });
+// 构建一条消息行（文件消息的进度/状态挂在气泡内，见 updateTransferUI）
+function buildMsgRow(m, inName, selfName){
+  const row=document.createElement('div'); row.className='msg-row '+(m.dir==='in'?'in':'out');
+  const av=document.createElement('div'); av.className='msg-avatar';
+  av.style.background=avatarColor(m.dir==='in'? inName : selfName);
+  av.textContent=avatarChar(m.dir==='in'? inName : selfName);
+  const bubble=document.createElement('div'); bubble.className='msg-bubble';
+  if(m.kind==='file'){
+    const f=document.createElement('div'); f.className='msg-file';
+    const ic=document.createElement('span'); ic.className='ficon'; ic.textContent='📄';
+    const fn=document.createElement('div');
+    const nm=document.createElement('div'); nm.className='fname'; nm.textContent=m.name;
+    const sz=document.createElement('div'); sz.className='fsize'; sz.textContent=fmtSize(m.size||0);
+    fn.appendChild(nm); fn.appendChild(sz); f.appendChild(ic); f.appendChild(fn);
+    bubble.appendChild(f);
+    // 传输状态区：有实时传输记录 -> 进度条；否则用历史记录里的终态
+    const t=m.fileId? transfers[m.fileId]:null;
+    if(t){
+      bubble.appendChild(buildProgressPanel(m.fileId, t));
+    }else if(m.status){
+      const st=document.createElement('div'); st.className='msg-progress mp-static';
+      const tx=document.createElement('span');
+      tx.className='mp-text '+m.status;
+      if(m.status==='done'){ tx.textContent='✓ '+(m.dir==='in'?'已接收':'已发送')+' '+fmtSize(m.size||0); }
+      else{ tx.textContent='✗ '+(m.reason||'失败'); }
+      st.appendChild(tx);
+      bubble.appendChild(st);
+    }
+  }else{
+    bubble.textContent=m.text;
+  }
+  const meta=document.createElement('div'); meta.className='msg-meta'; meta.textContent=fmtTime(m.time);
+  if(m.dir==='out'){ row.appendChild(meta); row.appendChild(bubble); row.appendChild(av); }
+  else { row.appendChild(av); row.appendChild(bubble); row.appendChild(meta); }
+  return row;
+}
+
+// 文件传输进度面板（挂在消息气泡内）
+function buildProgressPanel(fileId, t){
+  const panel=document.createElement('div'); panel.className='msg-progress';
+  panel.dataset.fileid=fileId;
+  const top=document.createElement('div'); top.className='mp-top';
+  const track=document.createElement('div'); track.className='mp-track';
+  const fill=document.createElement('div'); fill.className='mp-fill';
+  const pct=t.total? Math.min(100, Math.round(t.transferred/t.total*100)) : 0;
+  fill.style.width=pct+'%';
+  if(t.status==='done') fill.classList.add('done');
+  if(t.status==='fail') fill.classList.add('fail');
+  track.appendChild(fill);
+  const tx=document.createElement('span'); tx.className='mp-text';
+  tx.textContent=progressText(t);
+  if(t.status==='done'||t.status==='fail') tx.classList.add(t.status);
+  top.appendChild(track); top.appendChild(tx);
+  panel.appendChild(top);
+  return panel;
+}
+
+function progressText(t){
+  const pct=t.total? Math.min(100, Math.round(t.transferred/t.total*100)) : 0;
+  if(t.status==='done') return '✓ 完成 '+fmtSize(t.total);
+  if(t.status==='fail') return '✗ '+(t.reason||'失败');
+  return pct+'% · '+fmtSize(t.transferred)+' / '+fmtSize(t.total);
+}
+
+// 就地更新已渲染的进度面板（不整页重绘）
+function updateTransferUI(fileId){
+  const t=transfers[fileId];
+  if(!t) return;
+  const panel=document.querySelector('.msg-progress[data-fileid="'+fileId+'"]');
+  if(!panel) return; // 该消息当前未渲染，切回该朋友时会按最新状态重绘
+  const fill=panel.querySelector('.mp-fill');
+  const tx=panel.querySelector('.mp-text');
+  const pct=t.total? Math.min(100, Math.round(t.transferred/t.total*100)) : 0;
+  fill.style.width=pct+'%';
+  fill.classList.toggle('done', t.status==='done');
+  fill.classList.toggle('fail', t.status==='fail');
+  tx.textContent=progressText(t);
+  tx.classList.toggle('done', t.status==='done');
+  tx.classList.toggle('fail', t.status==='fail');
 }
 
 // ===================== SSE =====================
@@ -161,7 +198,7 @@ function handleEvent(e){
       const k=e.peerKey||'';
       const p=peers[k];
       const name=p? p.name : (e.peer||'对方');
-      addMessage(k,'in','text',e.text,name);
+      addMessage(k,'in','text',e.text,name,0,0,'','');
       if(k===selectedKey) renderChat();
       else { unread[k]=(unread[k]||0)+1; renderPeers(); }
       break;
@@ -175,25 +212,27 @@ function handleEvent(e){
     }
     case 'ack': {
       const t=transfers[e.fileId];
-      if(e.status===1){ // 对方拒绝接收
-        if(t){ t.status='fail'; t.reason='对方拒绝'; renderTransfers(); toast('对方拒绝了 '+(t.name||''), true); }
+      if(t && e.status===1){ // 对方拒绝接收
+        t.status='fail'; t.reason='对方拒绝';
+        updateTransferUI(e.fileId);
+        toast('对方拒绝了 '+(t.name||''), true);
       }
       break;
     }
     case 'progress': {
       const t=transfers[e.fileId];
-      if(t){ t.transferred=e.transferred; t.total=e.total; renderTransfers(); }
+      if(t){ t.transferred=e.transferred; t.total=e.total; updateTransferUI(e.fileId); }
       break;
     }
     case 'done': {
       const t=transfers[e.fileId];
-      if(t){ t.status='done'; t.transferred=t.total; renderTransfers(); toast('传输完成：'+(t.name||'')); }
+      if(t){ t.status='done'; t.transferred=t.total; updateTransferUI(e.fileId); toast('传输完成：'+(t.name||'')); }
       else toast('传输完成：'+(e.name||''));
       break;
     }
     case 'fail': {
       const t=transfers[e.fileId];
-      if(t){ t.status='fail'; t.reason=e.reason||'失败'; renderTransfers(); toast('传输失败：'+(t.name||'')+(e.reason?'（'+e.reason+'）':''), true); }
+      if(t){ t.status='fail'; t.reason=e.reason||'失败'; updateTransferUI(e.fileId); toast('传输失败：'+(t.name||'')+(e.reason?'（'+e.reason+'）':''), true); }
       else toast('传输失败：'+(e.reason||''), true);
       break;
     }
@@ -204,35 +243,56 @@ function handleEvent(e){
   }
 }
 
-function addMessage(key, dir, kind, text, name, size){
+function addMessage(key, dir, kind, text, name, size, fileId, status, reason){
   if(!messages[key]) messages[key]=[];
-  messages[key].push({dir, kind, text:text||'', name:name||'', size:size||0, time:Date.now()});
+  messages[key].push({dir, kind, text:text||'', name:name||'', size:size||0, time:Date.now(), fileId:fileId||0, status:status||'', reason:reason||''});
   if(key===selectedKey) renderChat();
 }
 function updateSelfInfo(){ if(self) $('selfText').textContent=self.name+'（'+self.ip+'）'; }
 
+// ===================== 本地聊天记录 =====================
+function loadHistory(key){
+  if(historyLoaded[key]) return;
+  historyLoaded[key]=true;
+  fetch('/api/history?peerKey='+encodeURIComponent(key)+'&limit=500')
+    .then(r=>r.json())
+    .then(d=>{
+      const recs=(d.records||[]);
+      const hist=recs.map(rec=>({
+        dir:rec.dir, kind:rec.kind, text:rec.text||'', name:rec.name||'',
+        size:rec.size||0, time:rec.ts||0, fileId:0,
+        status:rec.status||'', reason:rec.reason||''
+      }));
+      messages[key]=(hist||[]).concat(messages[key]||[]);
+      if(key===selectedKey) renderChat();
+    })
+    .catch(()=>{});
+}
+
 // ===================== 选择 / 发送 =====================
 function selectPeer(key){
   selectedKey=key; unread[key]=0;
-  renderPeers(); renderChat(); $('msgInput').focus();
+  renderPeers();
+  loadHistory(key); // 异步加载，到达后自动重绘
+  renderChat(); $('msgInput').focus();
 }
 
 function sendText(){
   const txt=$('msgInput').value.trim();
   if(!txt) return;
-  if(!selectedKey){ toast('请先选择一个节点', true); return; }
+  if(!selectedKey){ toast('请先选择一个朋友', true); return; }
   const p=peers[selectedKey];
   if(!p||!p.online){ toast('对方不在线', true); return; }
   fetch('/api/send-text?peerKey='+encodeURIComponent(selectedKey)+'&text='+encodeURIComponent(txt),{method:'POST'})
     .then(r=>r.json()).then(d=>{
-      if(d.ok){ addMessage(selectedKey,'out','text',txt,self?self.name:''); $('msgInput').value=''; renderChat(); }
+      if(d.ok){ addMessage(selectedKey,'out','text',txt,self?self.name:'',0,0,'',''); $('msgInput').value=''; renderChat(); }
       else toast('发送失败', true);
     }).catch(()=>toast('发送失败（网络）', true));
 }
 
 function sendFile(file){
   if(!file) return;
-  if(!selectedKey){ toast('请先选择一个节点', true); return; }
+  if(!selectedKey){ toast('请先选择一个朋友', true); return; }
   const p=peers[selectedKey];
   if(!p||!p.online){ toast('对方不在线', true); return; }
   const url='/api/send-file?peerKey='+encodeURIComponent(selectedKey)+'&name='+encodeURIComponent(file.name);
@@ -240,14 +300,27 @@ function sendFile(file){
     .then(r=>r.json()).then(d=>{
       if(d.ok){
         transfers[d.fileId]={name:file.name, transferred:0, total:file.size, dir:'out', status:'sending'};
-        renderTransfers();
-        addMessage(selectedKey,'out','file','',self?self.name:'',file.size);
+        addMessage(selectedKey,'out','file','',self?self.name:'',file.size,d.fileId,'','');
         toast('已发起传输：'+file.name);
       }else{ toast('发起传输失败：'+(d.error||''), true); }
     }).catch(()=>toast('上传失败（网络）', true));
 }
 
 // ===================== 文件接收确认 =====================
+function loadDests(){
+  if(dests) return;
+  fetch('/api/dests').then(r=>r.json()).then(d=>{ dests=d.dests||[]; }).catch(()=>{ dests=[]; });
+}
+function fillDestSelect(){
+  const sel=$('offerDest');
+  sel.innerHTML='';
+  (dests||[]).forEach((d,i)=>{
+    const opt=document.createElement('option');
+    opt.value=d; opt.title=d;
+    opt.textContent=shortLabel(d)+(i===0?'（默认）':'');
+    sel.appendChild(opt);
+  });
+}
 function showNextOffer(){
   if(offerShown || offerQueue.length===0){ $('offerOverlay').hidden=true; return; }
   const fileId=offerQueue.shift();
@@ -257,6 +330,7 @@ function showNextOffer(){
   $('offerPeer').textContent=o.peerName;
   $('offerName').textContent=o.name;
   $('offerSize').textContent=fmtSize(o.size);
+  fillDestSelect();
   $('offerOverlay').dataset.fileId=fileId;
   $('offerOverlay').hidden=false;
 }
@@ -265,12 +339,14 @@ function resolveOffer(accept){
   const fileId=ov.dataset.fileId;
   const o=offers[fileId];
   if(!fileId||!o){ ov.hidden=true; offerShown=false; return; }
-  const url=accept? '/api/accept-file?fileId='+fileId : '/api/reject-file?fileId='+fileId;
+  const dest=$('offerDest').value;
+  let url=accept? '/api/accept-file?fileId='+fileId : '/api/reject-file?fileId='+fileId;
+  if(accept && dest) url+='&dest='+encodeURIComponent(dest);
   fetch(url,{method:'POST'}).then(r=>r.json()).then(()=>{
     if(accept){
       transfers[fileId]={name:o.name, transferred:0, total:o.size, dir:'in', status:'receiving'};
-      renderTransfers();
-      addMessage(o.peerKey,'in','file','',o.peerName,o.size);
+      addMessage(o.peerKey,'in','file','',o.peerName,o.size,fileId,'','');
+      toast(dest? '已接收，保存到：'+dest : '已接收，保存到默认目录');
     }
     delete offers[fileId];
     ov.hidden=true; offerShown=false;
@@ -299,6 +375,7 @@ function refreshState(){
 function init(){
   refreshState();
   connectSSE();
+  loadDests();
   setupDragDrop();
   $('sendBtn').addEventListener('click', sendText);
   $('msgInput').addEventListener('keydown',(e)=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendText(); } });

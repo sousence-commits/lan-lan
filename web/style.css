@@ -128,15 +128,21 @@ body{
 .msg-file .fname{font-weight:600;}
 .msg-file .fsize{font-size:11px;opacity:.8;}
 
-/* ----- 传输进度 ----- */
-.transfer-area{padding:8px 16px;background:var(--panel);border-top:1px solid var(--border);}
-.transfer-item{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:13px;}
-.transfer-item .tname{font-weight:600;max-width:180px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.transfer-item .tbar{flex:1;height:8px;background:var(--bg);border-radius:5px;overflow:hidden;}
-.transfer-item .tfill{height:100%;background:var(--accent);width:0%;transition:width .2s;border-radius:5px;}
-.transfer-item .tpct{font-size:12px;color:var(--muted);min-width:120px;text-align:right;}
-.transfer-item.done .tfill{background:var(--green);}
-.transfer-item.fail .tfill{background:var(--red);}
+/* ----- 文件传输进度（挂在消息气泡内） ----- */
+.msg-progress{
+  margin-top:8px;background:rgba(255,255,255,.94);border:1px solid var(--border);
+  border-radius:8px;padding:7px 9px;font-size:12px;color:var(--text);
+}
+.msg-progress .mp-top{display:flex;align-items:center;gap:8px;}
+.msg-progress .mp-track{flex:1;height:6px;background:var(--bg);border-radius:4px;overflow:hidden;}
+.msg-progress .mp-fill{height:100%;background:var(--accent);width:0%;transition:width .2s;border-radius:4px;}
+.msg-progress .mp-fill.done{background:var(--green);}
+.msg-progress .mp-fill.fail{background:var(--red);}
+.msg-progress .mp-text{font-size:11px;white-space:nowrap;}
+.msg-progress .mp-text.sending{color:var(--muted);}
+.msg-progress .mp-text.done{color:var(--green);font-weight:600;}
+.msg-progress .mp-text.fail{color:var(--red);font-weight:600;}
+.msg-progress.mp-static{padding:5px 9px;}
 
 /* ----- 输入区 ----- */
 .chat-input{background:var(--panel);border-top:1px solid var(--border);padding:10px 16px;}
@@ -151,7 +157,7 @@ body{
 .input-row textarea{
   flex:1;background:var(--bg);border:1px solid var(--border);border-radius:10px;
   padding:9px 13px;font-size:14px;resize:none;outline:none;
-  font-family:inherit;min-height:38px;max-height:120px;
+  font-family:inherit;min-height:96px;max-height:220px;line-height:1.6;
 }
 .input-row textarea:focus{border-color:var(--accent);background:#fff;}
 .send-btn{
@@ -179,6 +185,13 @@ body.dragging .chat-panel{outline:3px dashed var(--accent);outline-offset:-6px;}
 .offer-row{display:flex;justify-content:space-between;font-size:14px;}
 .offer-row .k{color:var(--muted);}
 .offer-row .v{font-weight:600;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.offer-dest-row{align-items:center;}
+.dest-select{
+  flex:1;max-width:220px;border:1px solid var(--border);border-radius:8px;
+  padding:6px 8px;font-size:13px;background:#fff;color:var(--text);
+  font-family:inherit;cursor:pointer;outline:none;
+}
+.dest-select:focus{border-color:var(--accent);}
 .offer-actions{display:flex;gap:12px;justify-content:flex-end;}
 .offer-actions button{border:none;border-radius:9px;padding:9px 18px;cursor:pointer;font-size:14px;font-weight:600;}
 .btn-reject{background:var(--bg);color:var(--text);}

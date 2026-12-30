@@ -9,9 +9,15 @@ cd "$(dirname "$0")"
 
 PORT=41233
 
-# ---- 找 lanserve 可执行文件 ----
+# ---- 找 lanserve 可执行文件（按本机 CPU 架构选择对应二进制） ----
+ARCH=$(uname -m)
+case "$ARCH" in
+    arm64|aarch64) PREFERRED="./lanserve-arm64" ;;
+    x86_64)        PREFERRED="./lanserve-amd64" ;;
+    *)             PREFERRED="./lanserve-$ARCH" ;;
+esac
 BIN=""
-for p in "./lanserve" "./build_mac/lanserve" "./build/lanserve"; do
+for p in "$PREFERRED" "./lanserve" "./build_mac/lanserve" "./build/lanserve"; do
     if [ -f "$p" ]; then BIN="$p"; break; fi
 done
 if [ -z "$BIN" ]; then
@@ -91,7 +97,8 @@ echo "========================================"
 echo ""
 echo "提示："
 echo "  · 两台电脑都运行本程序后会自动互相发现"
-echo "  · 左侧选择节点即可聊天 / 拖拽文件发送"
+echo "  · 左侧选择朋友即可聊天 / 拖拽文件发送"
+echo "  · 收到文件时可在弹窗里选择保存位置；聊天记录自动保存在本地"
 echo "  · 关闭此窗口即可停止服务"
 echo ""
 

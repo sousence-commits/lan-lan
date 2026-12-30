@@ -11,6 +11,10 @@ app_mac/.lanserve.port
 app_window/.lanserve.port
 app_linux/
 
+# 运行时生成的聊天记录 / 暂存数据（不入库）
+app_mac/data/
+app_window/data/
+
 # 旧 Qt / 工具链遗留（不入库）
 Qt/
 .toolchain/
