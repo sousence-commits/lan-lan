@@ -1,8 +1,15 @@
-# 构建产物
+# 构建产物（按平台自动分目录；只忽略根目录，避免误伤 go/build 配置）
 web_build/
-build/
+/build/
+/build_*/
 *.o
 *.obj
+
+# 平台交付目录中的运行产物（启动脚本与 web/ 保留）
+app_mac/lanserve
+app_mac/.lanserve.port
+app_window/.lanserve.port
+app_linux/
 
 # 旧 Qt / 工具链遗留（不入库）
 Qt/
@@ -20,5 +27,6 @@ qttest/
 *.tmp
 *.log
 Thumbs.db
-.DS_Store.workbuddy/
+.DS_Store
+.workbuddy/
 启动LanChat.bat

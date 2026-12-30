@@ -580,9 +580,27 @@ static fs::path exeDirWide(){
     #endif
 }
 
+// 检测 TCP 端口能否绑定（未被其它进程 LISTEN 占用）
+static bool isTcpPortAvailable(uint16_t port){
+    if(port==0) return false;
+    socket_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if(s==INVALID_SOCK) return false;
+    #ifndef _WIN32
+    // POSIX: 允许复用 TIME_WAIT 状态端口，但正在 LISTEN 的端口依然无法绑定
+    int on=1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&on, sizeof(on));
+    #endif
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port = htons(port);
+    bool ok = (bind(s, (sockaddr*)&a, sizeof(a)) == 0);
+    CLOSE_SOCKET(s);
+    return ok;
+}
+
 // ===================== main =====================
 int main(int argc, char** argv){
-    // 参数：--port N（HTTP 端口），--web DIR（网页根），--name 显示名，--recv DIR
+    // 参数：--port N（HTTP 起始端口，被占用时自动顺延），--web DIR（网页根），--name 显示名，--recv DIR
     uint16_t httpPort=41233;
     std::string webRootOverride, displayName, recvDir;
     for(int i=1;i<argc;++i){
@@ -592,6 +610,34 @@ int main(int argc, char** argv){
         else if(a=="--name" && i+1<argc){ displayName=toUtf8(argv[++i]); }
         else if(a=="--recv" && i+1<argc){ recvDir=toUtf8(argv[++i]); }
     }
+
+    #ifdef _WIN32
+    // 控制台输出切换为 UTF-8（源码中文串是 UTF-8，避免 GBK 代码页乱码）
+    SetConsoleOutputCP(CP_UTF8);
+    WSADATA wsa; WSAStartup(MAKEWORD(2,2), &wsa);
+    #endif
+
+    // 端口自动避让：HTTP / 核心 TCP / UDP 发现端口作为一组整体顺延，
+    // 保持 service = http - 1、disc = http - 2，避免同机多实例端口互相撞号。
+    uint16_t httpStart = httpPort;
+    uint16_t chosenHttp = 0, freeService = 0, freeDisc = 0;
+    for(int off=0; off<100; ++off){
+        int h = (int)httpStart + off;
+        int s = h - 1;
+        int d = h - 2;
+        if(h > 65535 || d < 1) break;
+        if(isTcpPortAvailable((uint16_t)h) && isTcpPortAvailable((uint16_t)s)){
+            chosenHttp = (uint16_t)h;
+            freeService = (uint16_t)s;
+            freeDisc = (uint16_t)d;
+            break;
+        }
+    }
+    if(!chosenHttp){
+        std::cerr<<"[lanserve] 未找到可用端口（HTTP 起始 "<<httpStart<<"）\n";
+        return 1;
+    }
+    httpPort = chosenHttp;
 
     // webRoot 用宽字符 fs::path（MSVC 下窄字符串按 GBK 解码，中文目录会乱码）
     if(!webRootOverride.empty()){
@@ -605,8 +651,10 @@ int main(int argc, char** argv){
     g_app.stagingDir = (fs::temp_directory_path()/"LanChat_uploads").string();
     std::error_code ec; fs::create_directories(g_app.stagingDir, ec);
 
-    // 配置核心节点
+    // 配置核心节点（使用自动避让后的端口）
     Config cfg;
+    cfg.discPort = freeDisc;
+    cfg.servicePort = freeService;
     if(!displayName.empty()) cfg.displayName=displayName;
     if(!recvDir.empty()) cfg.receiveDir=recvDir;
     // 网页版默认自动接收？不——保持需确认（安全），前端弹确认按钮。
@@ -614,12 +662,6 @@ int main(int argc, char** argv){
 
     LNode node(cfg);
     g_app.node=&node;
-
-    #ifdef _WIN32
-    // 控制台输出切换为 UTF-8（源码中文串是 UTF-8，避免 GBK 代码页乱码）
-    SetConsoleOutputCP(CP_UTF8);
-    WSADATA wsa; WSAStartup(MAKEWORD(2,2), &wsa);
-    #endif
 
     if(!node.start()){
         // 打印具体失败原因（事件队列里记录了详细日志：监听端口失败 / WSAStartup 失败）
@@ -629,16 +671,18 @@ int main(int argc, char** argv){
             if(e.type==EvType::Log) std::cerr<<"[lanserve] "<<e.text<<"\n";
         }
         std::cerr<<"[lanserve] 核心节点启动失败\n"
-                 <<"  常见原因：服务端口 "<<cfg.servicePort<<" 已被占用\n"
-                 <<"  （上一轮服务窗口未关闭 / 重复启动 / 其他程序占用该端口）\n"
-                 <<"  请关闭旧实例后重试\n";
+                 <<"  服务端口 "<<cfg.servicePort<<" / 发现端口 "<<cfg.discPort
+                 <<"，请检查防火墙或端口占用\n";
         return 1;
     }
-    std::cout<<"[lanserve] 网页版服务启动\n"
+    std::cout<<"LANSERVE_PORT="<<httpPort<<"\n"  // 供启动脚本读取实际使用的 HTTP 端口
+             <<"[lanserve] 网页版服务启动\n"
              <<"  本机: "<<node.config().displayName<<" @ "<<node.self().preferredIp<<"\n"
              <<"  网页: http://"<<node.self().preferredIp<<":"<<httpPort<<"/\n"
+             <<"  核心端口: TCP "<<cfg.servicePort<<" / UDP "<<cfg.discPort<<"\n"
              <<"  网页根: "<<toUtf8Wide(g_app.webRoot.wstring())<<"\n"
-             <<"  暂存: "<<g_app.stagingDir<<"\n";
+             <<"  暂存: "<<g_app.stagingDir<<"\n"
+             <<std::flush;
 
     g_app.running=true;
     // 事件广播线程
@@ -647,9 +691,15 @@ int main(int argc, char** argv){
     socket_t listenFd = createTcpListener(httpPort, 64);
     if(listenFd==INVALID_SOCK){
         std::cerr<<"[lanserve] HTTP 端口 "<<httpPort<<" 监听失败\n";
+        g_app.running=false;
+        broadcaster.join();
         node.stop(); return 1;
     }
+    // 把实际 HTTP 端口写入 exe 同级 .lanserve.port，方便 Windows 批处理读取
+    fs::path portFile = fs::path(exeDirWide()) / ".lanserve.port";
+    { std::ofstream pf(portFile); if(pf) pf << httpPort << "\n"; }
     acceptLoop(listenFd);
+    std::error_code pec; fs::remove(portFile, pec);
 
     // （acceptLoop 只在 !running 时退出）
     g_app.running=false;

@@ -1,0 +1,100 @@
+#!/bin/bash
+# ============================================
+#  局域网通信 · 网页版 · Mac 启动脚本
+#  双击即可：启动后台服务 + 自动打开浏览器
+#  端口被占用时服务会自动顺延，本脚本读取实际端口打开网页
+# ============================================
+
+cd "$(dirname "$0")"
+
+PORT=41233
+
+# ---- 找 lanserve 可执行文件 ----
+BIN=""
+for p in "./lanserve" "./build_mac/lanserve" "./build/lanserve"; do
+    if [ -f "$p" ]; then BIN="$p"; break; fi
+done
+if [ -z "$BIN" ]; then
+    echo "========================================"
+    echo "  未找到 lanserve，请先运行根目录的 build.command 编译"
+    echo "========================================"
+    echo ""
+    echo "按任意键退出..."
+    read -n1
+    exit 1
+fi
+
+# ---- 找 web 目录 ----
+WEB=""
+for p in "./web" "../web"; do
+    if [ -d "$p" ]; then WEB="$p"; break; fi
+done
+
+echo "========================================"
+echo "  局域网通信 · 网页版"
+echo "========================================"
+echo ""
+echo "  程序: $BIN"
+echo "  网页: ${WEB:-(程序同级 web/)}"
+echo "  起始端口: $PORT (被占用时自动顺延)"
+echo ""
+echo "正在启动服务..."
+echo ""
+
+BIN_ABS=$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")
+LOG_FILE=$(mktemp /tmp/lanserve.XXXXXX)
+
+# 后台启动服务，把输出写到临时日志以便读取实际端口
+if [ -n "$WEB" ]; then
+    BIN_DIR=$(cd "$(dirname "$BIN")" && pwd)
+    WEB_ABS=$(cd "$WEB" && pwd)
+    if [ "$WEB_ABS" != "$BIN_DIR/web" ]; then
+        "$BIN_ABS" --port "$PORT" --web "$WEB_ABS" >"$LOG_FILE" 2>&1 &
+    else
+        "$BIN_ABS" --port "$PORT" >"$LOG_FILE" 2>&1 &
+    fi
+else
+    "$BIN_ABS" --port "$PORT" >"$LOG_FILE" 2>&1 &
+fi
+SERVER_PID=$!
+
+# 等待服务输出实际端口（最多 5 秒）
+ACTUAL_PORT=""
+for i in $(seq 1 50); do
+    ACTUAL_PORT=$(sed -n 's/^LANSERVE_PORT=//p' "$LOG_FILE" | head -1)
+    if [ -n "$ACTUAL_PORT" ]; then break; fi
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+
+if [ -z "$ACTUAL_PORT" ]; then
+    echo "========================================"
+    echo "  服务启动失败"
+    echo "========================================"
+    cat "$LOG_FILE"
+    rm -f "$LOG_FILE"
+    echo ""
+    echo "按任意键退出..."
+    read -n1
+    exit 1
+fi
+
+grep -v '^LANSERVE_PORT=' "$LOG_FILE" || true
+
+# 用默认浏览器打开实际端口
+open "http://localhost:$ACTUAL_PORT/"
+
+echo "========================================"
+echo "  服务已启动 (PID: $SERVER_PID)"
+echo "  浏览器已打开 http://localhost:$ACTUAL_PORT/"
+echo "========================================"
+echo ""
+echo "提示："
+echo "  · 两台电脑都运行本程序后会自动互相发现"
+echo "  · 左侧选择节点即可聊天 / 拖拽文件发送"
+echo "  · 关闭此窗口即可停止服务"
+echo ""
+
+# 前台等待（关闭终端窗口时自动停止服务）
+wait $SERVER_PID
+rm -f "$LOG_FILE"
