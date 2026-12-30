@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>局域网通信</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- 顶栏 -->
+  <header id="topbar">
+    <div class="brand">
+      <span class="logo">⚡</span>
+      <span class="title">局域网通信</span>
+      <span class="subtitle">LAN Chat</span>
+    </div>
+    <div class="self-info" id="selfInfo">
+      <span class="self-dot"></span>
+      <span id="selfText">连接中…</span>
+    </div>
+  </header>
+
+  <!-- 主体：左 peer 列表 / 右聊天 -->
+  <div class="main">
+    <aside class="peers-panel">
+      <div class="panel-head">
+        <span>在线节点</span>
+        <span class="count-badge" id="peerCount">0</span>
+        <button class="icon-btn" id="refreshBtn" title="刷新在线列表">⟳</button>
+      </div>
+      <div class="peer-list" id="peerList">
+        <div class="peer-empty">暂无在线节点<br><small>等待其它电脑加入…</small></div>
+      </div>
+      <div class="panel-foot">
+        <span id="connState">● 已连接</span>
+      </div>
+    </aside>
+
+    <section class="chat-panel">
+      <div class="chat-head">
+        <div class="chat-avatar" id="chatAvatar"><span>?</span></div>
+        <div class="chat-meta">
+          <div class="chat-name" id="chatName">未选择节点</div>
+          <div class="chat-ip" id="chatIp">点击左侧节点开始聊天 / 传文件</div>
+        </div>
+      </div>
+
+      <div class="chat-messages" id="chatMessages">
+        <div class="msg-empty">选择一个节点，即可聊天或拖拽文件发送</div>
+      </div>
+
+      <!-- 传输进度条区 -->
+      <div class="transfer-area" id="transferArea" hidden></div>
+
+      <div class="chat-input">
+        <div class="file-bar">
+          <button class="file-btn" id="pickFileBtn">📁 选择文件</button>
+          <input type="file" id="fileInput" hidden>
+          <span class="drop-hint" id="dropHint">拖拽文件到窗口即可发送</span>
+        </div>
+        <div class="input-row">
+          <textarea id="msgInput" rows="1" placeholder="输入消息，回车发送…"></textarea>
+          <button class="send-btn" id="sendBtn">发送</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 文件接收确认弹窗 -->
+  <div class="overlay" id="offerOverlay" hidden>
+    <div class="offer-card">
+      <div class="offer-title">收到文件请求</div>
+      <div class="offer-body">
+        <div class="offer-row"><span class="k">来自</span><span class="v" id="offerPeer"></span></div>
+        <div class="offer-row"><span class="k">文件</span><span class="v" id="offerName"></span></div>
+        <div class="offer-row"><span class="k">大小</span><span class="v" id="offerSize"></span></div>
+      </div>
+      <div class="offer-actions">
+        <button class="btn-reject" id="offerReject">拒绝</button>
+        <button class="btn-accept" id="offerAccept">接收</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 轻提示（toast） -->
+  <div class="toast-wrap" id="toastWrap"></div>
+
+</div>
+<script src="app.js"></script>
+</body>
+</html>

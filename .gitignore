@@ -1,0 +1,24 @@
+# 构建产物
+web_build/
+build/
+*.o
+*.obj
+
+# 旧 Qt / 工具链遗留（不入库）
+Qt/
+.toolchain/
+mingw-w64-13.0.0-windows-x86_64/
+mingw-w64-13.0.0-windows-x86_64.zip
+LanChat/
+release/
+lan_dist/
+lan_build/
+lan_src/
+qttest/
+
+# 系统/临时文件
+*.tmp
+*.log
+Thumbs.db
+.DS_Store.workbuddy/
+启动LanChat.bat
