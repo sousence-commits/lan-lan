@@ -42,9 +42,11 @@
 
 ### 使用
 
-1. 两台电脑都复制 `网页版/` 目录（整个文件夹一起拷过去）。
-2. 双击 `启动网页版.bat`（或命令行 `lanserve.exe --port 41233`）。
-3. 浏览器自动打开 `http://localhost:41233/`，左侧选择对方节点即可聊天 / 拖拽文件发送。
+**Windows**：两台电脑都复制 `网页版/` 目录，双击 `启动网页版.bat`。
+
+**macOS**：编译后双击项目根目录的 `启动网页版.command`（脚本自动查找 `build/lanserve` + `web/`，并用 `--web` 指定网页路径）。
+
+浏览器自动打开 `http://localhost:41233/`，左侧选择对方节点即可聊天 / 拖拽文件发送。
 
 两台电脑会自动通过 UDP 广播互相发现，无需配置 IP。若同机开两个实例测试发现功能，会因「本机 IP 相同被忽略」而看不到对方（这是核心层设计，属正常）。
 
@@ -106,7 +108,8 @@ web/               网页版前端静态资源（index.html/style.css/app.js）
 │   ├── server/            网页版服务端（lanserve）
 │   └── test/              测试代码（core_test）
 ├── web/                   网页版前端静态资源
-├── 网页版/                交付目录（lanserve.exe + web/ + 启动网页版.bat）
+├── 启动网页版.command      macOS 启动脚本（双击即启动服务并打开浏览器）
+├── 网页版/                Windows 交付目录（lanserve.exe + web/ + 启动网页版.bat）
 ├── CMakeLists.txt         构建配置
 └── README.md              本文档
 ```
@@ -136,12 +139,14 @@ brew install cmake
 # 配置与构建
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(sysctl -n hw.ncpu)
-
-# 运行
-./build/lanserve
 ```
 
-macOS 下 POSIX 分支自动生效（`getifaddrs`、`readlink` 等），中文路径无编码问题。
+构建完成后，**双击项目根目录的 `启动网页版.command`** 即可启动服务并自动打开浏览器。
+脚本会自动查找 `build/lanserve` 和 `web/` 目录，并用 `--web` 指定网页路径。
+
+也可手动运行：`./build/lanserve --port 41233 --web ./web`
+
+macOS 下 POSIX 分支自动生效（`getifaddrs`、`_NSGetExecutablePath` 等），中文路径无编码问题。
 
 ## 性能测试
 

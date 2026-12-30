@@ -60,6 +60,9 @@ using namespace lanc;
   #include <netinet/in.h>
   #include <arpa/inet.h>
   #include <fcntl.h>
+  #ifdef __APPLE__
+    #include <mach-o/dyld.h>   // _NSGetExecutablePath（macOS 没有 /proc/self/exe）
+  #endif
   typedef int socket_t;
   #define INVALID_SOCK -1
   #define CLOSE_SOCKET close
@@ -561,7 +564,14 @@ static fs::path exeDirWide(){
     wchar_t buf[MAX_PATH];
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
     return fs::path(buf).parent_path();
+    #elif defined(__APPLE__)
+    // macOS 没有 /proc/self/exe，用 _NSGetExecutablePath 获取可执行文件绝对路径
+    char buf[4096];
+    uint32_t size = sizeof(buf);
+    if(_NSGetExecutablePath(buf, &size) != 0) return ".";
+    return fs::path(buf).parent_path();
     #else
+    // Linux: /proc/self/exe
     char buf[4096];
     ssize_t n=readlink("/proc/self/exe", buf, sizeof(buf)-1);
     if(n<=0) return ".";

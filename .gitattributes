@@ -1,0 +1,15 @@
+# Windows 批处理用 CRLF
+*.bat text eol=crlf
+
+# macOS/Linux 脚本用 LF
+*.command text eol=lf
+*.sh text eol=lf
+
+# 源代码统一 LF
+*.cpp text eol=lf
+*.h text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
