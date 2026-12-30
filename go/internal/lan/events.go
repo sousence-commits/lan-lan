@@ -19,6 +19,7 @@ const (
 	EvTransferDone           // 一次完整传输结束（成功）
 	EvTransferFail           // 传输失败
 	EvLog                    // 普通日志
+	EvImageIn                // 收到图片消息（Go 版扩展，仅内部使用：Img 走 SQLite 存储，不进 SSE 事件 JSON）
 )
 
 // Event 事件负载（字段与 C++ Event 一致，另加 PeerKey 便于历史持久化）
@@ -36,6 +37,8 @@ type Event struct {
 	SpeedBps   float64
 	Status     uint8 // ack: 0=ready 1=reject
 	Reason     string
+	Img        []byte // 图片数据（仅 EvImageIn；不进 SSE JSON，存 SQLite BLOB）
+	ImgMime    string // 图片 MIME（仅 EvImageIn）
 }
 
 // EventQueue 线程安全队列

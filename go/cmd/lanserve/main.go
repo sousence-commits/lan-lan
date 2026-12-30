@@ -11,6 +11,8 @@
 //   GET  /api/events            SSE 实时事件流
 //   POST /api/send-text         ?peerKey=&text=      发送文本
 //   POST /api/send-file         ?peerKey=&name=      body=原始文件字节（暂存->发送）
+//   POST /api/send-image        ?peerKey=&name=      body=图片字节（≤10MB，消息通道单帧）
+//   GET  /api/image/<id>        图片数据（SQLite BLOB，聊天回显）
 //   POST /api/accept-file       ?fileId=&dest=       确认接收（dest=保存目录，可选）
 //   POST /api/reject-file       ?fileId=&reason=     拒绝接收
 //   GET  /api/history           ?peerKey=&limit=     本地聊天记录
@@ -221,6 +223,24 @@ func broadcasterLoop() {
 		events := make([]lan.Event, 0, 64)
 		n := app.node.Events().Poll(&events)
 		for _, e := range events {
+			// 图片消息：存 SQLite（dir=in）并广播 imgId 引用（BLOB 不进 SSE JSON）
+			if e.Type == lan.EvImageIn {
+				imgID := int64(0)
+				if app.store != nil {
+					imgID = app.store.Append(lan.ChatRecord{
+						PeerKey: e.PeerID, Peer: e.PeerName,
+						Dir: "in", Kind: "image",
+						Name: e.FileName, Size: uint64(len(e.Img)),
+						Img: e.Img, ImgMime: e.ImgMime,
+					})
+				}
+				m := map[string]any{"type": "image", "peerKey": e.PeerID, "peer": e.PeerName,
+					"name": e.FileName, "size": len(e.Img), "imgId": imgID}
+				if b, err := json.Marshal(m); err == nil {
+					app.hub.Broadcast(string(b))
+				}
+				continue
+			}
 			// 传输结束/失败：清理暂存文件 + 持久化聊天记录
 			if (e.Type == lan.EvTransferDone || e.Type == lan.EvTransferFail) && e.FileID != 0 {
 				app.upMu.Lock()
@@ -400,6 +420,75 @@ func (a *App) handleSendFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "fileId": fileID, "size": written})
 }
 
+const maxImgSize = 10 * 1024 * 1024 // 图片消息上限 10MB（帧上限 16MB 留余量）
+
+// handleSendImage 发送图片消息：body=图片字节，存 SQLite（dir=out）并走消息通道单帧发送
+func (a *App) handleSendImage(w http.ResponseWriter, r *http.Request) {
+	peerKey := r.URL.Query().Get("peerKey")
+	peer, ok := findPeerByKey(peerKey)
+	if !ok {
+		writeErr(w, 400, "peer 不存在")
+		return
+	}
+	name := filepath.Base(r.URL.Query().Get("name")) // 防路径穿越
+	if name == "" || name == "." {
+		name = "image"
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxImgSize+1))
+	if err != nil {
+		writeErr(w, 500, "上传中断: "+err.Error())
+		return
+	}
+	if len(data) == 0 {
+		writeErr(w, 400, "空图片")
+		return
+	}
+	if len(data) > maxImgSize {
+		writeErr(w, 400, "图片超过 10MB 上限")
+		return
+	}
+	if !app.node.SendImage(peer, name, data) {
+		writeErr(w, 500, "发送图片失败")
+		return
+	}
+	imgID := int64(0)
+	if app.store != nil {
+		imgID = app.store.Append(lan.ChatRecord{
+			PeerKey: peerKey, Peer: peer.Name,
+			Dir: "out", Kind: "image",
+			Name: name, Size: uint64(len(data)),
+			Img: data, ImgMime: lan.ImageMime(name),
+			SelfName: app.node.Config().DisplayName,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "imgId": imgID, "size": len(data)})
+}
+
+// handleImage 按记录 ID 返回图片 BLOB（聊天回显；immutable 缓存）
+func (a *App) handleImage(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/image/"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, 400, "无效 id")
+		return
+	}
+	if a.store == nil {
+		writeErr(w, 404, "图片不存在")
+		return
+	}
+	img, mime, err := a.store.Image(id)
+	if err != nil || len(img) == 0 {
+		writeErr(w, 404, "图片不存在")
+		return
+	}
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Write(img)
+}
+
 func (a *App) handleAcceptFile(w http.ResponseWriter, r *http.Request) {
 	fileID, err := strconv.ParseUint(r.URL.Query().Get("fileId"), 10, 32)
 	if err != nil {
@@ -497,6 +586,10 @@ func (a *App) serveStatic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handler(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/image/") {
+		a.handleImage(w, r)
+		return
+	}
 	switch r.URL.Path {
 	case "/api/events":
 		a.handleEvents(w, r)
@@ -506,6 +599,8 @@ func (a *App) handler(w http.ResponseWriter, r *http.Request) {
 		a.handleSendText(w, r)
 	case "/api/send-file":
 		a.handleSendFile(w, r)
+	case "/api/send-image":
+		a.handleSendImage(w, r)
 	case "/api/accept-file":
 		a.handleAcceptFile(w, r)
 	case "/api/reject-file":

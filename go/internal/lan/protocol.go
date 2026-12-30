@@ -4,7 +4,10 @@ package lan
 // 所有整数大端（网络序）；字符串 [u16 len][UTF-8]。
 // 与 C++ 版保持字节级兼容，新旧版本可互通。
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"strings"
+)
 
 // ---- 发现协议命令（UDP）----
 const (
@@ -24,6 +27,7 @@ const (
 	MsgFileDone   uint16 = 5 // 接收端确认收完
 	MsgPing       uint16 = 6
 	MsgPong       uint16 = 7
+	MsgImage      uint16 = 8 // 图片消息（Go 版扩展：单帧携带图片，≤10MB）
 )
 
 // ---- TCP 连接首字节：通道标识 ----
@@ -69,6 +73,9 @@ func (w *Writer) Str(s string) {
 
 // Raw 无长度前缀追加
 func (w *Writer) Raw(s string) { w.b = append(w.b, s...) }
+
+// RawBytes 无长度前缀追加原始字节
+func (w *Writer) RawBytes(b []byte) { w.b = append(w.b, b...) }
 
 func (w *Writer) Bytes() []byte { return w.b }
 func (w *Writer) Size() int     { return len(w.b) }
@@ -265,6 +272,8 @@ func DecodeStreamHeader(b []byte) (FileStreamHeader, bool) {
 // 文件offer:     u16 type | u32 fileId | u64 size | u16 nameLen | name | u8 streams | u16 senderPort
 // 文件ack:       u16 type | u32 fileId | u8 status(0=ready,1=reject)
 // 文件done:      u16 type | u32 fileId
+// 图片消息:      u16 type | u16 nameLen | name | u16 fileNameLen | fileName | u32 imgLen | imgBytes
+// （图片走消息通道单帧，不走文件 offer/确认管线；上限 10MB，帧上限 16MB 留余量）
 
 // 文本字段（type 之后）：[u16 nameLen][name][u32 textLen][text]
 func EncodeTextFields(senderName, text string) []byte {
@@ -287,4 +296,67 @@ func DecodeTextFields(b []byte) (string, string, bool) {
 		return "", "", false
 	}
 	return name, string(txt), ok1
+}
+
+// ================= 图片消息字段（type 之后） =================
+// 格式：[u16 nameLen][senderName][u16 fileNameLen][fileName][u32 imgLen][imgBytes]
+
+// EncodeImageFields 编码图片消息字段
+func EncodeImageFields(senderName, fileName string, img []byte) []byte {
+	w := NewWriter()
+	w.Str(senderName)
+	w.Str(fileName)
+	w.U32(uint32(len(img)))
+	w.RawBytes(img)
+	return w.Bytes()
+}
+
+// DecodeImageFields 解码图片消息字段（int64 比较防 uint32 溢出）
+func DecodeImageFields(b []byte) (senderName, fileName string, img []byte, ok bool) {
+	r := NewReader(b)
+	sender, ok1 := r.Str()
+	fname, ok2 := r.Str()
+	n, ok3 := r.U32()
+	if !ok1 || !ok2 || !ok3 {
+		return "", "", nil, false
+	}
+	if int64(n) > int64(r.Remaining()) {
+		return "", "", nil, false
+	}
+	img, ok4 := r.ReadN(int(n))
+	if !ok4 {
+		return "", "", nil, false
+	}
+	return sender, fname, img, true
+}
+
+// ImageMime 按扩展名推断图片 MIME（兼容 / 与 \ 分隔符）
+func ImageMime(fileName string) string {
+	i := strings.LastIndex(fileName, ".")
+	if i < 0 {
+		return "application/octet-stream"
+	}
+	ext := strings.ToLower(fileName[i+1:])
+	switch ext {
+	case "jpg", "jpeg":
+		return "image/jpeg"
+	case "png":
+		return "image/png"
+	case "gif":
+		return "image/gif"
+	case "webp":
+		return "image/webp"
+	case "bmp":
+		return "image/bmp"
+	case "svg":
+		return "image/svg+xml"
+	case "ico":
+		return "image/x-icon"
+	case "tif", "tiff":
+		return "image/tiff"
+	case "avif":
+		return "image/avif"
+	default:
+		return "application/octet-stream"
+	}
 }

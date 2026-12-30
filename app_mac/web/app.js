@@ -1,7 +1,8 @@
 /* 局域网通信 · 网页前端逻辑
  * 浏览器只是"遥控器"：真正的文件传输由本机 Go 服务并行多流搬运，速度不受浏览器影响。
  * 实时事件走 SSE（/api/events），动作走 REST（/api/...）。
- * 聊天记录由服务端持久化到本地（data/chat.jsonl），选朋友时自动加载历史。
+ * 聊天记录由服务端持久化到本地 SQLite（data/chat.db），选朋友时自动加载历史。
+ * 图片消息（≤10MB）走消息通道单帧收发，双方内联显示并存入历史。
  */
 'use strict';
 
@@ -9,7 +10,7 @@
 let self = null;
 let peers = {};            // key -> peer
 let selectedKey = null;
-let messages = {};         // key -> [ {dir, kind, text, name, size, time, fileId, status, reason} ]
+let messages = {};         // key -> [ {dir, kind, text, name, size, time, fileId, status, reason, imgId} ]
 let unread = {};           // key -> count
 let transfers = {};        // fileId -> {name, transferred, total, dir, status, reason}
 let offers = {};           // fileId -> {name, size, peerKey, peerName}
@@ -29,6 +30,9 @@ function fmtSize(b){ const u=['B','KB','MB','GB','TB']; let i=0,v=b; while(v>=10
 function fmtTime(d){ return new Date(d).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}); }
 function esc(s){ const d=document.createElement('div'); d.textContent=s; return d.innerHTML; }
 function shortLabel(p){ const parts=String(p).split(/[\\/]/); const b=parts[parts.length-1]; return b||p; }
+
+const MAX_IMG = 10*1024*1024; // 图片消息上限 10MB（与后端一致）
+function isImageFile(name){ return /\.(jpe?g|png|gif|webp|bmp|svg|ico|tiff?|avif)$/i.test(name||''); }
 
 function toast(msg, isErr){
   const wrap=$('toastWrap');
@@ -77,7 +81,7 @@ function renderChat(){
     $('chatIp').textContent='点击左侧朋友开始聊天 / 传文件';
     $('chatAvatar').style.background='var(--accent)';
     $('chatAvatar').innerHTML='<span>?</span>';
-    box.innerHTML='<div class="msg-empty">选择一个朋友，即可聊天或拖拽文件发送</div>';
+    box.innerHTML='<div class="msg-empty">选择一个朋友，即可聊天、发图片或拖拽文件</div>';
     $('sendBtn').disabled=true;
     return;
   }
@@ -87,7 +91,7 @@ function renderChat(){
   $('chatAvatar').style.background=avatarColor(p.name);
   $('chatAvatar').innerHTML='<span>'+esc(avatarChar(p.name))+'</span>';
   const msgs=messages[selectedKey]||[];
-  if(msgs.length===0){ box.innerHTML='<div class="msg-empty">还没有消息，发一句或拖个文件试试</div>'; return; }
+  if(msgs.length===0){ box.innerHTML='<div class="msg-empty">还没有消息，发一句、发张图片或拖个文件试试</div>'; return; }
   box.innerHTML='';
   const selfName=self? self.name : '';
   msgs.forEach(m=>{ box.appendChild(buildMsgRow(m, p.name, selfName)); });
@@ -101,7 +105,17 @@ function buildMsgRow(m, inName, selfName){
   av.style.background=avatarColor(m.dir==='in'? inName : selfName);
   av.textContent=avatarChar(m.dir==='in'? inName : selfName);
   const bubble=document.createElement('div'); bubble.className='msg-bubble';
-  if(m.kind==='file'){
+  if(m.kind==='image'){
+    if(m.imgId){
+      const img=document.createElement('img');
+      img.className='msg-img'; img.src='/api/image/'+m.imgId; img.alt=m.name||'图片';
+      bubble.appendChild(img);
+    }else{
+      const ph=document.createElement('div'); ph.className='msg-img-ph';
+      ph.textContent='🖼 '+(m.name||'图片');
+      bubble.appendChild(ph);
+    }
+  }else if(m.kind==='file'){
     const f=document.createElement('div'); f.className='msg-file';
     const ic=document.createElement('span'); ic.className='ficon'; ic.textContent='📄';
     const fn=document.createElement('div');
@@ -198,7 +212,16 @@ function handleEvent(e){
       const k=e.peerKey||'';
       const p=peers[k];
       const name=p? p.name : (e.peer||'对方');
-      addMessage(k,'in','text',e.text,name,0,0,'','');
+      addMessage(k,'in','text',e.text,name,0,0,'','',0);
+      if(k===selectedKey) renderChat();
+      else { unread[k]=(unread[k]||0)+1; renderPeers(); }
+      break;
+    }
+    case 'image': {
+      const k=e.peerKey||'';
+      const p=peers[k];
+      const name=p? p.name : (e.peer||'对方');
+      addMessage(k,'in','image','',name,e.size||0,0,'','',e.imgId||0);
       if(k===selectedKey) renderChat();
       else { unread[k]=(unread[k]||0)+1; renderPeers(); }
       break;
@@ -243,9 +266,9 @@ function handleEvent(e){
   }
 }
 
-function addMessage(key, dir, kind, text, name, size, fileId, status, reason){
+function addMessage(key, dir, kind, text, name, size, fileId, status, reason, imgId){
   if(!messages[key]) messages[key]=[];
-  messages[key].push({dir, kind, text:text||'', name:name||'', size:size||0, time:Date.now(), fileId:fileId||0, status:status||'', reason:reason||''});
+  messages[key].push({dir, kind, text:text||'', name:name||'', size:size||0, time:Date.now(), fileId:fileId||0, status:status||'', reason:reason||'', imgId:imgId||0});
   if(key===selectedKey) renderChat();
 }
 function updateSelfInfo(){ if(self) $('selfText').textContent=self.name+'（'+self.ip+'）'; }
@@ -261,7 +284,8 @@ function loadHistory(key){
       const hist=recs.map(rec=>({
         dir:rec.dir, kind:rec.kind, text:rec.text||'', name:rec.name||'',
         size:rec.size||0, time:rec.ts||0, fileId:0,
-        status:rec.status||'', reason:rec.reason||''
+        status:rec.status||'', reason:rec.reason||'',
+        imgId: rec.kind==='image'? (rec.id||0) : 0 // 图片消息凭记录 ID 回显
       }));
       messages[key]=(hist||[]).concat(messages[key]||[]);
       if(key===selectedKey) renderChat();
@@ -285,7 +309,7 @@ function sendText(){
   if(!p||!p.online){ toast('对方不在线', true); return; }
   fetch('/api/send-text?peerKey='+encodeURIComponent(selectedKey)+'&text='+encodeURIComponent(txt),{method:'POST'})
     .then(r=>r.json()).then(d=>{
-      if(d.ok){ addMessage(selectedKey,'out','text',txt,self?self.name:'',0,0,'',''); $('msgInput').value=''; renderChat(); }
+      if(d.ok){ addMessage(selectedKey,'out','text',txt,self?self.name:'',0,0,'','',0); $('msgInput').value=''; renderChat(); }
       else toast('发送失败', true);
     }).catch(()=>toast('发送失败（网络）', true));
 }
@@ -300,10 +324,34 @@ function sendFile(file){
     .then(r=>r.json()).then(d=>{
       if(d.ok){
         transfers[d.fileId]={name:file.name, transferred:0, total:file.size, dir:'out', status:'sending'};
-        addMessage(selectedKey,'out','file','',self?self.name:'',file.size,d.fileId,'','');
+        addMessage(selectedKey,'out','file','',self?self.name:'',file.size,d.fileId,'','',0);
         toast('已发起传输：'+file.name);
       }else{ toast('发起传输失败：'+(d.error||''), true); }
     }).catch(()=>toast('上传失败（网络）', true));
+}
+
+// sendImage 发送图片消息（≤10MB，消息通道单帧，双方内联显示）
+function sendImage(file){
+  if(!file) return;
+  if(!selectedKey){ toast('请先选择一个朋友', true); return; }
+  const p=peers[selectedKey];
+  if(!p||!p.online){ toast('对方不在线', true); return; }
+  const url='/api/send-image?peerKey='+encodeURIComponent(selectedKey)+'&name='+encodeURIComponent(file.name);
+  fetch(url,{method:'POST', body:file})
+    .then(r=>r.json()).then(d=>{
+      if(d.ok){ addMessage(selectedKey,'out','image','',self?self.name:'',d.size||file.size,0,'','',d.imgId||0); toast('图片已发送'); }
+      else toast('发送图片失败：'+(d.error||''), true);
+    }).catch(()=>toast('发送图片失败（网络）', true));
+}
+
+// sendAny 统一入口：图片（≤上限）走消息通道，其余走文件传输管线
+function sendAny(file){
+  if(!file) return;
+  if(isImageFile(file.name)){
+    if(file.size<=MAX_IMG){ sendImage(file); return; }
+    toast('图片超过 10MB，改为作为文件发送');
+  }
+  sendFile(file);
 }
 
 // ===================== 文件接收确认 =====================
@@ -345,7 +393,7 @@ function resolveOffer(accept){
   fetch(url,{method:'POST'}).then(r=>r.json()).then(()=>{
     if(accept){
       transfers[fileId]={name:o.name, transferred:0, total:o.size, dir:'in', status:'receiving'};
-      addMessage(o.peerKey,'in','file','',o.peerName,o.size,fileId,'','');
+      addMessage(o.peerKey,'in','file','',o.peerName,o.size,fileId,'','',0);
       toast(dest? '已接收，保存到：'+dest : '已接收，保存到默认目录');
     }
     delete offers[fileId];
@@ -360,7 +408,7 @@ function setupDragDrop(){
   document.addEventListener('dragleave',(e)=>{ if(!e.relatedTarget) document.body.classList.remove('dragging'); });
   document.addEventListener('drop',(e)=>{
     e.preventDefault(); document.body.classList.remove('dragging');
-    if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) sendFile(e.dataTransfer.files[0]);
+    if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) sendAny(e.dataTransfer.files[0]);
   });
 }
 
@@ -380,7 +428,7 @@ function init(){
   $('sendBtn').addEventListener('click', sendText);
   $('msgInput').addEventListener('keydown',(e)=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendText(); } });
   $('pickFileBtn').addEventListener('click',()=>$('fileInput').click());
-  $('fileInput').addEventListener('change',(e)=>{ if(e.target.files.length) sendFile(e.target.files[0]); e.target.value=''; });
+  $('fileInput').addEventListener('change',(e)=>{ if(e.target.files.length) sendAny(e.target.files[0]); e.target.value=''; });
   $('refreshBtn').addEventListener('click', refreshState);
   $('offerAccept').addEventListener('click',()=>resolveOffer(true));
   $('offerReject').addEventListener('click',()=>resolveOffer(false));

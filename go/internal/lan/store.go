@@ -1,101 +1,139 @@
 package lan
 
-// Store.go — 聊天记录本地持久化（JSONL 追加写）
-// 每条记录一行 JSON；按 peerKey 查询历史。文件很小（局域网聊天），全量扫描可接受。
+// store.go — 聊天记录本地持久化（SQLite）
+// 驱动：modernc.org/sqlite（纯 Go 实现，无需 CGO / C 编译器，跨平台）。
+// 每条记录一行；图片消息以 BLOB 存储，前端通过 /api/image/<id> 回显。
 
 import (
-	"bufio"
-	"encoding/json"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 // ChatRecord 一条聊天记录
 type ChatRecord struct {
-	Ts       int64  `json:"ts"`        // 毫秒时间戳
-	PeerKey  string `json:"peerKey"`   // 对方 key（ip:port）
-	Peer     string `json:"peer"`      // 对方显示名
-	Dir      string `json:"dir"`       // in=收到 / out=发出
-	Kind     string `json:"kind"`      // text / file
+	ID       int64  `json:"id"`             // 记录 ID（图片消息凭此回显）
+	Ts       int64  `json:"ts"`             // 毫秒时间戳
+	PeerKey  string `json:"peerKey"`        // 对方 key（ip:port）
+	Peer     string `json:"peer"`           // 对方显示名
+	Dir      string `json:"dir"`            // in=收到 / out=发出
+	Kind     string `json:"kind"`           // text / file / image
 	Text     string `json:"text,omitempty"`
-	Name     string `json:"name,omitempty"`  // 文件名
-	Size     uint64 `json:"size,omitempty"`  // 文件大小
+	Name     string `json:"name,omitempty"`   // 文件名
+	Size     uint64 `json:"size,omitempty"`   // 文件大小
 	Status   string `json:"status,omitempty"` // done / fail（文件传输）
 	Reason   string `json:"reason,omitempty"` // 失败原因
 	SelfName string `json:"self,omitempty"`   // 本机显示名（发出时）
+	Img      []byte `json:"-"`               // 图片数据（kind=image；不进历史 JSON）
+	ImgMime  string `json:"-"`               // 图片 MIME
 }
 
-// Store 聊天记录存储
+// Store 聊天记录存储（SQLite）
 type Store struct {
 	mu   sync.Mutex
+	db   *sql.DB
 	path string
-	f    *os.File
 }
 
-// NewStore 在 dir 下创建/打开 chat.jsonl（追加模式）
+// NewStore 在 dir 下创建/打开 chat.db
 func NewStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "chat.jsonl")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	path := filepath.Join(dir, "chat.db")
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
 	}
-	return &Store{path: path, f: f}, nil
+	// SQLite 单写者：连接数限 1，配合互斥锁串行化；WAL 提升读性能
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA journal_mode=WAL;"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS chat (
+		id        INTEGER PRIMARY KEY AUTOINCREMENT,
+		ts        INTEGER NOT NULL,
+		peer_key  TEXT NOT NULL,
+		peer      TEXT,
+		dir       TEXT NOT NULL,
+		kind      TEXT NOT NULL,
+		text      TEXT,
+		name      TEXT,
+		size      INTEGER,
+		status    TEXT,
+		reason    TEXT,
+		self_name TEXT,
+		img       BLOB,
+		img_mime  TEXT
+	)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_chat_peer ON chat(peer_key)"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db, path: path}, nil
 }
 
 // Path 返回存储文件路径（供日志展示）
 func (s *Store) Path() string { return s.path }
 
-// Append 追加一条记录
-func (s *Store) Append(rec ChatRecord) {
+// Append 追加一条记录，返回记录 ID（0=失败）
+func (s *Store) Append(rec ChatRecord) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if rec.Ts == 0 {
 		rec.Ts = time.Now().UnixMilli()
 	}
-	b, err := json.Marshal(rec)
+	res, err := s.db.Exec(`INSERT INTO chat
+		(ts, peer_key, peer, dir, kind, text, name, size, status, reason, self_name, img, img_mime)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		rec.Ts, rec.PeerKey, rec.Peer, rec.Dir, rec.Kind, rec.Text, rec.Name,
+		int64(rec.Size), rec.Status, rec.Reason, rec.SelfName, rec.Img, rec.ImgMime)
 	if err != nil {
-		return
+		return 0
 	}
-	b = append(b, '\n')
-	_, _ = s.f.Write(b)
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0
+	}
+	return id
 }
 
-// History 读取某 peer 的历史记录（最多 limit 条，按时间正序）
+// History 读取某 peer 的历史记录（最多 limit 条，按时间正序）；不含图片 BLOB
 func (s *Store) History(peerKey string, limit int) ([]ChatRecord, error) {
 	s.mu.Lock()
-	f, err := os.Open(s.path)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	q := "SELECT id, ts, peer_key, peer, dir, kind, text, name, size, status, reason, self_name FROM chat"
+	args := []any{}
+	if peerKey != "" {
+		q += " WHERE peer_key = ?"
+		args = append(args, peerKey)
+	}
+	q += " ORDER BY id ASC"
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	defer f.Close()
-
+	defer rows.Close()
 	var out []ChatRecord
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024) // 单行最大 4MB
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
-		}
+	for rows.Next() {
 		var rec ChatRecord
-		if err := json.Unmarshal(line, &rec); err != nil {
+		var size int64
+		if err := rows.Scan(&rec.ID, &rec.Ts, &rec.PeerKey, &rec.Peer, &rec.Dir, &rec.Kind,
+			&rec.Text, &rec.Name, &size, &rec.Status, &rec.Reason, &rec.SelfName); err != nil {
 			continue // 跳过损坏行
 		}
-		if peerKey != "" && rec.PeerKey != peerKey {
-			continue
-		}
+		rec.Size = uint64(size)
 		out = append(out, rec)
 	}
-	if err := sc.Err(); err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if limit > 0 && len(out) > limit {
@@ -104,12 +142,24 @@ func (s *Store) History(peerKey string, limit int) ([]ChatRecord, error) {
 	return out, nil
 }
 
-// Close 关闭文件
+// Image 按记录 ID 读取图片数据（供 /api/image/<id>）
+func (s *Store) Image(id int64) ([]byte, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var img []byte
+	var mime string
+	if err := s.db.QueryRow("SELECT img, img_mime FROM chat WHERE id = ?", id).Scan(&img, &mime); err != nil {
+		return nil, "", err
+	}
+	return img, mime, nil
+}
+
+// Close 关闭数据库
 func (s *Store) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.f != nil {
-		s.f.Close()
-		s.f = nil
+	if s.db != nil {
+		s.db.Close()
+		s.db = nil
 	}
 }

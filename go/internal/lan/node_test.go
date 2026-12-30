@@ -142,6 +142,67 @@ func bytesEqual(a, b []byte) bool {
 	return true
 }
 
+func TestImageTransfer(t *testing.T) {
+	// 字段编解码往返
+	imgData := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3}
+	f := EncodeImageFields("发送者", "photo.png", imgData)
+	sender, fname, got, ok := DecodeImageFields(f)
+	if !ok || sender != "发送者" || fname != "photo.png" || !bytesEqual(got, imgData) {
+		t.Fatal("图片字段编解码往返失败")
+	}
+	if ImageMime("a/b.JPG") != "image/jpeg" || ImageMime("x.png") != "image/png" || ImageMime("noext") != "application/octet-stream" {
+		t.Fatal("ImageMime 映射错误")
+	}
+
+	selfA := GetLocalInfo()
+	selfB := GetLocalInfo()
+	cfgA := DefaultConfig()
+	cfgA.ServicePort = 42141
+	cfgA.DiscPort = 42151
+	cfgA.DisplayName = "NodeA"
+	cfgB := DefaultConfig()
+	cfgB.ServicePort = 42142
+	cfgB.DiscPort = 42152
+	cfgB.DisplayName = "NodeB"
+
+	nodeA := NewNode(cfgA)
+	nodeB := NewNode(cfgB)
+	if err := nodeA.Start(); err != nil {
+		t.Skipf("端口 42141 被占用，跳过: %v", err)
+	}
+	defer nodeA.Stop()
+	if err := nodeB.Start(); err != nil {
+		nodeA.Stop()
+		t.Skipf("端口 42142 被占用，跳过: %v", err)
+	}
+	defer nodeB.Stop()
+
+	ipA, ipB := selfA.PreferredIP, selfB.PreferredIP
+	infoB := Peer{Key: ipB + ":42142", Name: "NodeB", Host: selfB.HostName, IP: ipB, Port: 42142, OS: uint8(PlatformID()), Online: true}
+	infoA := Peer{Key: ipA + ":42141", Name: "NodeA", Host: selfA.HostName, IP: ipA, Port: 42141, OS: uint8(PlatformID()), Online: true}
+	nodeA.reg.Upsert(infoB)
+	nodeB.reg.Upsert(infoA)
+	drainEvents(nodeA)
+	drainEvents(nodeB)
+
+	// 图片 A -> B（1MB 随机数据，模拟真实图片负载）
+	data := make([]byte, 1024*1024)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	if !nodeA.SendImage(infoB, "snap.png", data) {
+		t.Fatal("SendImage 失败")
+	}
+	e := waitEvent(t, nodeB, EvImageIn, 5*time.Second)
+	if e.FileName != "snap.png" || e.PeerName != "NodeA" || !bytesEqual(e.Img, data) {
+		t.Fatalf("图片事件不符: name=%q peer=%q size=%d", e.FileName, e.PeerName, len(e.Img))
+	}
+	if e.ImgMime != "image/png" {
+		t.Fatalf("MIME 不符: %q", e.ImgMime)
+	}
+	t.Logf("图片消息验证通过: %d 字节", len(data))
+}
+
 func TestRejectOffer(t *testing.T) {
 	cfgA := DefaultConfig()
 	cfgA.ServicePort = 42121

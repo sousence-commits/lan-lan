@@ -236,6 +236,19 @@ func (n *Node) handleMsgConn(conn net.Conn, peerIP string, peerPort uint16) {
 			if ok {
 				n.ftm.CancelRecv(fileID)
 			}
+		case MsgImage:
+			senderName, fileName, img, ok := DecodeImageFields(payload[2:])
+			if ok && len(img) > 0 {
+				name := peer.Name
+				if name == "" {
+					name = senderName
+				}
+				if fileName == "" {
+					fileName = "image"
+				}
+				n.ev.Push(Event{Type: EvImageIn, PeerID: peer.Key, PeerName: name, PeerIP: peer.IP,
+					FileName: fileName, Img: img, ImgMime: ImageMime(fileName)})
+			}
 		default:
 			// PING/PONG 等：忽略
 		}
@@ -300,6 +313,11 @@ func (n *Node) SendText(peer Peer, text string) bool {
 	fw.U32(uint32(len(text)))
 	fw.Raw(text)
 	return n.ftm.sendControl(peer, buildControlPayload(MsgText, fw.Bytes()))
+}
+
+// SendImage 发送图片消息（单帧，≤10MB；走消息通道而非文件管线）
+func (n *Node) SendImage(peer Peer, name string, img []byte) bool {
+	return n.ftm.sendControl(peer, buildControlPayload(MsgImage, EncodeImageFields(n.cfg.DisplayName, name, img)))
 }
 
 // SendFile 发送文件（非阻塞）。返回 fileId（0=失败）

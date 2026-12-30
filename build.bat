@@ -1,24 +1,24 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 cd /d "%~dp0"
 echo ============================================
-echo   Windows æž„å»ºï¼ˆGoï¼‰
-echo   äº¤ä»˜ç›®å½•: app_window\
+echo   Windows ¹¹½¨£¨Go£©
+echo   ½»¸¶Ä¿Â¼: app_window\
 echo ============================================
 
 where go >nul 2>nul || (
-    echo æœªæ‰¾åˆ° Go ç¼–è¯‘å™¨ï¼Œè¯·å…ˆå®‰è£… Go: https://go.dev/dl/
+    echo Î´ÕÒµ½ Go ±àÒëÆ÷£¬ÇëÏÈ°²×° Go: https://go.dev/dl/
     exit /b 1
 )
 
-echo ç¼–è¯‘ lanserve.exe ...
+echo ±àÒë lanserve.exe ...
 cd go
 go build -trimpath -ldflags "-s -w" -o ..\app_window\lanserve.exe ./cmd/lanserve || exit /b 1
 cd ..
 
-echo åŒæ­¥ç½‘é¡µé™æ€èµ„æº ...
+echo Í¬²½ÍøÒ³¾²Ì¬×ÊÔ´ ...
 if exist app_window\web rd /s /q app_window\web
 xcopy web app_window\web /e /i /y /q >nul || exit /b 1
 
 echo.
-echo æž„å»ºå®Œæˆï¼ŒåŒå‡» app_window\å¯åŠ¨ç½‘é¡µç‰ˆ.bat å³å¯è¿è¡Œ
+echo ¹¹½¨Íê³É£¬Ë«»÷ app_window\Æô¶¯ÍøÒ³°æ.bat ¼´¿ÉÔËÐÐ
