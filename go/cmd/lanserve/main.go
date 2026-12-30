@@ -15,6 +15,7 @@
 //   GET  /api/image/<id>        图片数据（SQLite BLOB，聊天回显）
 //   POST /api/accept-file       ?fileId=&dest=       确认接收（dest=保存目录，可选）
 //   POST /api/reject-file       ?fileId=&reason=     拒绝接收
+//   POST /api/cancel-file       ?fileId=             取消进行中的文件传输（发送端/接收端均可）
 //   GET  /api/history           ?peerKey=&limit=     本地聊天记录
 //   GET  /api/dests             可选的保存目录列表
 //
@@ -134,6 +135,8 @@ func eventType(t lan.EvType) string {
 		return "done"
 	case lan.EvTransferFail:
 		return "fail"
+	case lan.EvTransferCancel:
+		return "cancel"
 	default:
 		return "log"
 	}
@@ -241,8 +244,8 @@ func broadcasterLoop() {
 				}
 				continue
 			}
-			// 传输结束/失败：清理暂存文件 + 持久化聊天记录
-			if (e.Type == lan.EvTransferDone || e.Type == lan.EvTransferFail) && e.FileID != 0 {
+			// 传输结束/失败/取消：清理暂存文件 + 持久化聊天记录
+			if (e.Type == lan.EvTransferDone || e.Type == lan.EvTransferFail || e.Type == lan.EvTransferCancel) && e.FileID != 0 {
 				app.upMu.Lock()
 				if p, ok := app.uploads[e.FileID]; ok {
 					os.Remove(p)
@@ -259,6 +262,9 @@ func broadcasterLoop() {
 					status := "done"
 					if e.Type == lan.EvTransferFail {
 						status = "fail"
+					}
+					if e.Type == lan.EvTransferCancel {
+						status = "cancel"
 					}
 					app.store.Append(lan.ChatRecord{
 						PeerKey: meta.peerKey, Peer: meta.peerName,
@@ -519,6 +525,33 @@ func (a *App) handleRejectFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+// handleCancelFile 取消进行中的文件传输：按传输方向（meta）取消发送或接收；
+// 方向未知时两端都尝试（各自无会话则空操作）。取消会对端通知 + 写「已取消」历史。
+func (a *App) handleCancelFile(w http.ResponseWriter, r *http.Request) {
+	fileID, err := strconv.ParseUint(r.URL.Query().Get("fileId"), 10, 32)
+	if err != nil {
+		writeErr(w, 400, "缺 fileId")
+		return
+	}
+	fid := uint32(fileID)
+	a.metaMu.Lock()
+	meta, ok := a.meta[fid]
+	dir := ""
+	if ok {
+		dir = meta.dir
+	}
+	a.metaMu.Unlock()
+	if dir == "out" {
+		app.node.CancelSendFile(fid)
+	} else if dir == "in" {
+		app.node.CancelRecvFile(fid)
+	} else {
+		app.node.CancelSendFile(fid)
+		app.node.CancelRecvFile(fid)
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if a.store == nil {
 		writeJSON(w, 200, map[string]any{"records": []any{}})
@@ -605,6 +638,8 @@ func (a *App) handler(w http.ResponseWriter, r *http.Request) {
 		a.handleAcceptFile(w, r)
 	case "/api/reject-file":
 		a.handleRejectFile(w, r)
+	case "/api/cancel-file":
+		a.handleCancelFile(w, r)
 	case "/api/history":
 		a.handleHistory(w, r)
 	case "/api/dests":

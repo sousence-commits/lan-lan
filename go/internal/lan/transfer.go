@@ -203,7 +203,7 @@ func (m *TransferManager) sendCoordinator(s *SendSession, filePath string) {
 		return
 	}
 	if st == 3 || s.cancelled.Load() {
-		m.ev.Push(Event{Type: EvTransferFail, FileID: s.FileID, FileName: s.FileName,
+		m.ev.Push(Event{Type: EvTransferCancel, FileID: s.FileID, FileName: s.FileName,
 			PeerID: s.Peer.Key, PeerName: s.Peer.Name, Reason: "已取消"})
 		m.sessMu.Lock()
 		delete(m.sends, s.FileID)
@@ -259,12 +259,11 @@ func (m *TransferManager) sendCoordinator(s *SendSession, filePath string) {
 	wg.Wait()
 	// 5) 汇总结果
 	s.finished.Store(true)
-	fail := s.errCount.Load() > 0 || s.cancelled.Load()
-	if fail {
+	if s.cancelled.Load() {
+		m.ev.Push(Event{Type: EvTransferCancel, FileID: s.FileID, FileName: s.FileName,
+			PeerID: s.Peer.Key, PeerName: s.Peer.Name, Reason: "已取消"})
+	} else if s.errCount.Load() > 0 {
 		reason := s.errorMsg()
-		if s.cancelled.Load() {
-			reason = "已取消"
-		}
 		if reason == "" {
 			reason = "传输失败"
 		}
@@ -362,14 +361,45 @@ func (m *TransferManager) NotifyDone(fileID uint32) {
 		Transferred: s.FileSize, Total: s.FileSize})
 }
 
-// CancelSend 取消发送
+// CancelSend 取消发送：置取消标记唤醒协调 goroutine，并通知对端停止接收（清理预分配文件）
 func (m *TransferManager) CancelSend(fileID uint32) {
 	m.sessMu.Lock()
 	s, ok := m.sends[fileID]
 	m.sessMu.Unlock()
-	if ok {
+	if !ok {
+		return
+	}
+	s.cancelled.Store(true)
+	s.ackState.CompareAndSwap(0, 3) // 唤醒等待中的协调 goroutine
+	// 通知对端：停止接收并清理（对端据此关闭接收文件、显示「已取消」）
+	payload := buildControlPayload(MsgFileCancel, func() []byte {
+		w := NewWriter()
+		w.U32(fileID)
+		return w.Bytes()
+	}())
+	m.sendControl(s.Peer, payload)
+}
+
+// CancelFile 处理收到的 MsgFileCancel（对端取消）：
+//   发送端 => 停止发送（不回发，避免乒乓）
+//   接收端 => 清理本地会话并通知前端（不回发）
+func (m *TransferManager) CancelFile(fileID uint32) {
+	m.sessMu.Lock()
+	s, isSend := m.sends[fileID]
+	rs, isRecv := m.recvs[fileID]
+	m.sessMu.Unlock()
+	if isSend {
 		s.cancelled.Store(true)
-		s.ackState.CompareAndSwap(0, 3) // 唤醒等待中的协调 goroutine
+		s.ackState.CompareAndSwap(0, 3)
+		return
+	}
+	if isRecv {
+		rs.close()
+		m.sessMu.Lock()
+		delete(m.recvs, fileID)
+		m.sessMu.Unlock()
+		m.ev.Push(Event{Type: EvTransferCancel, FileID: fileID, FileName: rs.FileName,
+			PeerID: rs.Peer.Key, PeerName: rs.Peer.Name, Reason: "对端已取消"})
 	}
 }
 
@@ -459,7 +489,7 @@ func (m *TransferManager) HandleStreamChunk(fileID uint32, offset uint64, data [
 	}
 }
 
-// CancelRecv 取消接收（关闭句柄 + 通知对端）
+// CancelRecv 取消接收（关闭句柄 + 通知对端停止发送 + 记录「已取消」供前端/历史）
 func (m *TransferManager) CancelRecv(fileID uint32) {
 	m.sessMu.Lock()
 	rs, ok := m.recvs[fileID]
@@ -477,6 +507,8 @@ func (m *TransferManager) CancelRecv(fileID uint32) {
 	m.sessMu.Lock()
 	delete(m.recvs, fileID)
 	m.sessMu.Unlock()
+	m.ev.Push(Event{Type: EvTransferCancel, FileID: fileID, FileName: rs.FileName,
+		PeerID: rs.Peer.Key, PeerName: rs.Peer.Name, Reason: "已取消"})
 }
 
 // Shutdown 取消所有未完成发送、关闭所有接收句柄（节点停止时调用）

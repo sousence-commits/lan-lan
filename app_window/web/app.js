@@ -13,6 +13,9 @@ let selectedKey = null;
 let messages = {};         // key -> [ {dir, kind, text, name, size, time, fileId, status, reason, imgId} ]
 let unread = {};           // key -> count
 let transfers = {};        // fileId -> {name, transferred, total, dir, status, reason}
+let uploads = {};          // uploadKey(负数) -> {name, size, pct, status, reason} 上传暂存阶段
+let uploadSeq = 0;         // 上传序号（递减产生负数 key，区别于真实 fileId）
+let notifReady = false;    // 浏览器通知权限是否已授予
 let offers = {};           // fileId -> {name, size, peerKey, peerName}
 let offerQueue = [];       // 待展示的文件 offer（fileId 顺序）
 let offerShown = false;
@@ -42,6 +45,26 @@ function toast(msg, isErr){
   wrap.appendChild(t);
   requestAnimationFrame(()=>t.classList.add('show'));
   setTimeout(()=>{ t.classList.remove('show'); setTimeout(()=>t.remove(),300); }, 3200);
+}
+
+// ===================== 浏览器通知 =====================
+// 新消息/传输结果到达时弹系统通知（localhost 为安全上下文，Notification API 可用）
+function ensureNotification(){
+  if(!('Notification' in window)) return;
+  if(Notification.permission==='granted'){ notifReady=true; return; }
+  if(Notification.permission==='denied'){ notifReady=false; return; }
+  Notification.requestPermission().then(p=>{ notifReady=(p==='granted'); }).catch(()=>{});
+}
+function notify(title, body, tag){
+  if(!notifReady || !('Notification' in window)) return;
+  try{
+    const n=new Notification(title, {body:body, tag:tag||'lanchat'});
+    n.onclick=()=>{ window.focus(); };
+  }catch(e){}
+}
+function notifyIfDistracted(peerKey, title, body){
+  // 窗口未聚焦、或该朋友不是当前打开的聊天时才提醒（避免重复打扰）
+  if(document.hidden || (peerKey && peerKey!==selectedKey)) notify(title, body, 'lanchat-'+(peerKey||''));
 }
 
 // ===================== 渲染：朋友列表 =====================
@@ -123,15 +146,19 @@ function buildMsgRow(m, inName, selfName){
     const sz=document.createElement('div'); sz.className='fsize'; sz.textContent=fmtSize(m.size||0);
     fn.appendChild(nm); fn.appendChild(sz); f.appendChild(ic); f.appendChild(fn);
     bubble.appendChild(f);
-    // 传输状态区：有实时传输记录 -> 进度条；否则用历史记录里的终态
-    const t=m.fileId? transfers[m.fileId]:null;
-    if(t){
+    // 传输状态区：上传阶段 -> 上传进度条；传输阶段 -> 传输进度条；否则用历史记录里的终态
+    const u=m.fileId? uploads[m.fileId]:null;   // 上传暂存阶段（fileId 为负数 uploadKey）
+    const t=m.fileId? transfers[m.fileId]:null; // 传输阶段
+    if(u){
+      bubble.appendChild(buildUploadPanel(m.fileId, u));
+    }else if(t){
       bubble.appendChild(buildProgressPanel(m.fileId, t));
     }else if(m.status){
       const st=document.createElement('div'); st.className='msg-progress mp-static';
       const tx=document.createElement('span');
       tx.className='mp-text '+m.status;
       if(m.status==='done'){ tx.textContent='✓ '+(m.dir==='in'?'已接收':'已发送')+' '+fmtSize(m.size||0); }
+      else if(m.status==='cancel'){ tx.textContent='已取消'; }
       else{ tx.textContent='✗ '+(m.reason||'失败'); }
       st.appendChild(tx);
       bubble.appendChild(st);
@@ -145,7 +172,7 @@ function buildMsgRow(m, inName, selfName){
   return row;
 }
 
-// 文件传输进度面板（挂在消息气泡内）
+// 文件传输进度面板（挂在消息气泡内；进行中带「取消」按钮）
 function buildProgressPanel(fileId, t){
   const panel=document.createElement('div'); panel.className='msg-progress';
   panel.dataset.fileid=fileId;
@@ -156,10 +183,36 @@ function buildProgressPanel(fileId, t){
   fill.style.width=pct+'%';
   if(t.status==='done') fill.classList.add('done');
   if(t.status==='fail') fill.classList.add('fail');
+  if(t.status==='cancel') fill.classList.add('cancel');
   track.appendChild(fill);
   const tx=document.createElement('span'); tx.className='mp-text';
   tx.textContent=progressText(t);
-  if(t.status==='done'||t.status==='fail') tx.classList.add(t.status);
+  if(t.status==='done'||t.status==='fail'||t.status==='cancel') tx.classList.add(t.status);
+  top.appendChild(track); top.appendChild(tx);
+  // 取消按钮：仅在传输进行中显示
+  if(t.status!=='done' && t.status!=='fail' && t.status!=='cancel'){
+    const btn=document.createElement('button'); btn.className='mp-cancel'; btn.textContent='取消';
+    btn.addEventListener('click',()=>cancelTransfer(fileId));
+    top.appendChild(btn);
+  }
+  panel.appendChild(top);
+  return panel;
+}
+
+// 上传暂存进度面板（浏览器 -> 本机服务；fileId 为负数 uploadKey）
+function buildUploadPanel(key, u){
+  const panel=document.createElement('div'); panel.className='msg-progress';
+  panel.dataset.uploadid=key;
+  const top=document.createElement('div'); top.className='mp-top';
+  const track=document.createElement('div'); track.className='mp-track';
+  const fill=document.createElement('div'); fill.className='mp-fill';
+  const pct=Math.min(100, Math.round(u.pct||0));
+  fill.style.width=pct+'%';
+  if(u.status==='fail') fill.classList.add('fail');
+  track.appendChild(fill);
+  const tx=document.createElement('span'); tx.className='mp-text';
+  tx.textContent = u.status==='fail' ? ('✗ '+(u.reason||'上传失败')) : ('上传中 '+pct+'%');
+  if(u.status==='fail') tx.classList.add('fail');
   top.appendChild(track); top.appendChild(tx);
   panel.appendChild(top);
   return panel;
@@ -168,6 +221,7 @@ function buildProgressPanel(fileId, t){
 function progressText(t){
   const pct=t.total? Math.min(100, Math.round(t.transferred/t.total*100)) : 0;
   if(t.status==='done') return '✓ 完成 '+fmtSize(t.total);
+  if(t.status==='cancel') return '已取消';
   if(t.status==='fail') return '✗ '+(t.reason||'失败');
   return pct+'% · '+fmtSize(t.transferred)+' / '+fmtSize(t.total);
 }
@@ -184,9 +238,28 @@ function updateTransferUI(fileId){
   fill.style.width=pct+'%';
   fill.classList.toggle('done', t.status==='done');
   fill.classList.toggle('fail', t.status==='fail');
+  fill.classList.toggle('cancel', t.status==='cancel');
   tx.textContent=progressText(t);
   tx.classList.toggle('done', t.status==='done');
   tx.classList.toggle('fail', t.status==='fail');
+  tx.classList.toggle('cancel', t.status==='cancel');
+  const btn=panel.querySelector('.mp-cancel');
+  if(btn && (t.status==='done'||t.status==='fail'||t.status==='cancel')) btn.style.display='none';
+}
+
+// 就地更新上传进度面板
+function updateUploadUI(key){
+  const u=uploads[key];
+  if(!u) return;
+  const panel=document.querySelector('.msg-progress[data-uploadid="'+key+'"]');
+  if(!panel) return;
+  const fill=panel.querySelector('.mp-fill');
+  const tx=panel.querySelector('.mp-text');
+  const pct=Math.min(100, Math.round(u.pct||0));
+  fill.style.width=pct+'%';
+  fill.classList.toggle('fail', u.status==='fail');
+  tx.textContent = u.status==='fail' ? ('✗ '+(u.reason||'上传失败')) : ('上传中 '+pct+'%');
+  tx.classList.toggle('fail', u.status==='fail');
 }
 
 // ===================== SSE =====================
@@ -215,6 +288,7 @@ function handleEvent(e){
       addMessage(k,'in','text',e.text,name,0,0,'','',0);
       if(k===selectedKey) renderChat();
       else { unread[k]=(unread[k]||0)+1; renderPeers(); }
+      notifyIfDistracted(k, '收到消息 · '+name, String(e.text||'').slice(0,100));
       break;
     }
     case 'image': {
@@ -224,6 +298,7 @@ function handleEvent(e){
       addMessage(k,'in','image','',name,e.size||0,0,'','',e.imgId||0);
       if(k===selectedKey) renderChat();
       else { unread[k]=(unread[k]||0)+1; renderPeers(); }
+      notifyIfDistracted(k, '收到图片 · '+name, (e.name||'图片')+'（'+fmtSize(e.size||0)+'）');
       break;
     }
     case 'offer': {
@@ -231,6 +306,7 @@ function handleEvent(e){
       offers[e.fileId]={name:e.name, size:e.size||0, peerKey:k, peerName:p? p.name : (e.peer||'对方')};
       offerQueue.push(e.fileId);
       showNextOffer();
+      notifyIfDistracted(k, '收到文件请求 · '+(p? p.name : (e.peer||'对方')), e.name+'（'+fmtSize(e.size||0)+'）');
       break;
     }
     case 'ack': {
@@ -251,12 +327,20 @@ function handleEvent(e){
       const t=transfers[e.fileId];
       if(t){ t.status='done'; t.transferred=t.total; updateTransferUI(e.fileId); toast('传输完成：'+(t.name||'')); }
       else toast('传输完成：'+(e.name||''));
+      notifyIfDistracted(e.peerKey||'', '传输完成', (t? t.name : e.name)||'');
       break;
     }
     case 'fail': {
       const t=transfers[e.fileId];
       if(t){ t.status='fail'; t.reason=e.reason||'失败'; updateTransferUI(e.fileId); toast('传输失败：'+(t.name||'')+(e.reason?'（'+e.reason+'）':''), true); }
       else toast('传输失败：'+(e.reason||''), true);
+      notifyIfDistracted(e.peerKey||'', '传输失败', (t? t.name : (e.name||''))+(e.reason?'（'+e.reason+'）':''));
+      break;
+    }
+    case 'cancel': {
+      // 传输被取消（本机取消 / 对端取消）：气泡显示「已取消」；本机点取消时已 toast，此处不再重复
+      const t=transfers[e.fileId];
+      if(t){ t.status='cancel'; t.reason=e.reason||'已取消'; updateTransferUI(e.fileId); }
       break;
     }
     case 'peerjoin': renderPeers(); break;
@@ -296,6 +380,7 @@ function loadHistory(key){
 // ===================== 选择 / 发送 =====================
 function selectPeer(key){
   selectedKey=key; unread[key]=0;
+  ensureNotification(); // 用户手势下再请求一次通知权限（更易获授权）
   renderPeers();
   loadHistory(key); // 异步加载，到达后自动重绘
   renderChat(); $('msgInput').focus();
@@ -314,20 +399,72 @@ function sendText(){
     }).catch(()=>toast('发送失败（网络）', true));
 }
 
+// 上传文件到本机服务（XHR 以便显示上传进度）。resolve 服务端 JSON，reject 网络/HTTP 错误
+function uploadWithProgress(url, file, onProgress){
+  return new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.upload.onprogress=(e)=>{ if(e.lengthComputable && onProgress) onProgress(e.loaded/e.total*100); };
+    xhr.onload=()=>{
+      if(xhr.status>=200 && xhr.status<300){
+        try{ resolve(JSON.parse(xhr.responseText)); }catch(err){ reject(err); }
+      }else{
+        let msg='HTTP '+xhr.status;
+        try{ msg=JSON.parse(xhr.responseText).error||msg; }catch(err){}
+        reject(new Error(msg));
+      }
+    };
+    xhr.onerror=()=>reject(new Error('网络错误'));
+    xhr.onabort=()=>reject(new Error('已取消'));
+    xhr.send(file);
+  });
+}
+
 function sendFile(file){
   if(!file) return;
   if(!selectedKey){ toast('请先选择一个朋友', true); return; }
   const p=peers[selectedKey];
   if(!p||!p.online){ toast('对方不在线', true); return; }
+  // 乐观添加：选中文件立刻出现在对话框（上传阶段带进度），避免"等会儿才显示"
+  const upKey=--uploadSeq; // 负数，区别于真实 fileId
+  uploads[upKey]={name:file.name, size:file.size, pct:0, status:'uploading'};
+  addMessage(selectedKey,'out','file','',self?self.name:'',file.size,upKey,'uploading','',0);
   const url='/api/send-file?peerKey='+encodeURIComponent(selectedKey)+'&name='+encodeURIComponent(file.name);
-  fetch(url,{method:'POST', body:file})
-    .then(r=>r.json()).then(d=>{
-      if(d.ok){
-        transfers[d.fileId]={name:file.name, transferred:0, total:file.size, dir:'out', status:'sending'};
-        addMessage(selectedKey,'out','file','',self?self.name:'',file.size,d.fileId,'','',0);
-        toast('已发起传输：'+file.name);
-      }else{ toast('发起传输失败：'+(d.error||''), true); }
-    }).catch(()=>toast('上传失败（网络）', true));
+  uploadWithProgress(url, file, (pct)=>{
+    const u=uploads[upKey];
+    if(u){ u.pct=pct; updateUploadUI(upKey); }
+  }).then(d=>{
+    delete uploads[upKey];
+    const arr=messages[selectedKey]||[];
+    if(d.ok){
+      transfers[d.fileId]={name:file.name, transferred:0, total:file.size, dir:'out', status:'sending'};
+      for(const m of arr){ if(m.fileId===upKey){ m.fileId=d.fileId; m.status=''; break; } }
+      renderChat();
+      toast('已发起传输：'+file.name);
+    }else{
+      for(const m of arr){ if(m.fileId===upKey){ m.status='fail'; m.reason=d.error||'发起失败'; break; } }
+      renderChat();
+      toast('发起传输失败：'+(d.error||''), true);
+    }
+  }).catch((err)=>{
+    delete uploads[upKey];
+    const arr=messages[selectedKey]||[];
+    for(const m of arr){ if(m.fileId===upKey){ m.status='fail'; m.reason=(err&&err.message)||'上传失败'; break; } }
+    renderChat();
+    toast('上传失败：'+((err&&err.message)||'网络'), true);
+  });
+}
+
+// 取消进行中的文件传输（发送端/接收端）
+function cancelTransfer(fileId){
+  const t=transfers[fileId];
+  if(!t || t.status==='done' || t.status==='fail' || t.status==='cancel') return;
+  fetch('/api/cancel-file?fileId='+fileId,{method:'POST'})
+    .then(r=>r.json()).then(()=>{
+      t.status='cancel'; t.reason='已取消';
+      updateTransferUI(fileId);
+      toast('已取消传输：'+(t.name||''));
+    }).catch(()=>toast('取消失败（网络）', true));
 }
 
 // sendImage 发送图片消息（≤10MB，消息通道单帧，双方内联显示）
@@ -412,6 +549,30 @@ function setupDragDrop(){
   });
 }
 
+// ===================== 粘贴发送（截图/复制的图片） =====================
+// 剪贴板里的图片通常没有文件名，按类型生成「截图_时间.png」再走统一发送路由
+function stampName(ext){
+  const d=new Date(); const p=n=>String(n).padStart(2,'0');
+  return '截图_'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+'.'+ext;
+}
+function setupPaste(){
+  document.addEventListener('paste',(e)=>{
+    const cd=e.clipboardData;
+    if(!cd) return;
+    const items=cd.items||[];
+    let imgBlob=null;
+    for(let i=0;i<items.length;i++){
+      const it=items[i];
+      if(it.kind==='file' && it.type && it.type.indexOf('image/')===0){ imgBlob=it.getAsFile(); break; }
+    }
+    if(!imgBlob) return; // 非图片粘贴：不干预，走默认行为（如粘贴文字）
+    e.preventDefault();
+    const ext=(imgBlob.type.split('/')[1]||'png').replace('jpeg','jpg');
+    const f=new File([imgBlob], stampName(ext), {type:imgBlob.type||'image/png'});
+    sendAny(f);
+  });
+}
+
 // ===================== 初始化 =====================
 function refreshState(){
   fetch('/api/state').then(r=>r.json()).then(d=>{
@@ -425,6 +586,8 @@ function init(){
   connectSSE();
   loadDests();
   setupDragDrop();
+  setupPaste();
+  ensureNotification(); // 请求浏览器通知权限（新消息提醒）
   $('sendBtn').addEventListener('click', sendText);
   $('msgInput').addEventListener('keydown',(e)=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendText(); } });
   $('pickFileBtn').addEventListener('click',()=>$('fileInput').click());

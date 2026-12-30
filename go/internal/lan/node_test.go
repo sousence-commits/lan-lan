@@ -244,3 +244,67 @@ func TestRejectOffer(t *testing.T) {
 		t.Fatalf("fail 原因不符: %q", fail.Reason)
 	}
 }
+
+// TestCancelSend 验证取消链路：发送端取消后协调 goroutine 汇总「已取消」，
+// 并向对端发 MsgFileCancel（对端据此清理待确认 offer，不再等待用户确认）。
+func TestCancelSend(t *testing.T) {
+	cfgA := DefaultConfig()
+	cfgA.ServicePort = 42161
+	cfgA.DiscPort = 42171
+	cfgA.DisplayName = "NodeA"
+	cfgB := DefaultConfig()
+	cfgB.ServicePort = 42162
+	cfgB.DiscPort = 42172
+	cfgB.DisplayName = "NodeB"
+
+	nodeA := NewNode(cfgA)
+	nodeB := NewNode(cfgB)
+	if err := nodeA.Start(); err != nil {
+		t.Skipf("端口 42161 被占用，跳过: %v", err)
+	}
+	defer nodeA.Stop()
+	if err := nodeB.Start(); err != nil {
+		nodeA.Stop()
+		t.Skipf("端口 42162 被占用，跳过: %v", err)
+	}
+	defer nodeB.Stop()
+
+	ipA, ipB := GetLocalInfo().PreferredIP, GetLocalInfo().PreferredIP
+	infoB := Peer{Key: ipB + ":42162", Name: "NodeB", IP: ipB, Port: 42162, OS: uint8(PlatformID()), Online: true}
+	infoA := Peer{Key: ipA + ":42161", Name: "NodeA", IP: ipA, Port: 42161, OS: uint8(PlatformID()), Online: true}
+	nodeA.reg.Upsert(infoB)
+	nodeB.reg.Upsert(infoA)
+	drainEvents(nodeA)
+	drainEvents(nodeB)
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "cancel.bin")
+	os.WriteFile(src, make([]byte, 1024*1024), 0o644)
+
+	fileID := nodeA.SendFile(infoB, src)
+	if fileID == 0 {
+		t.Fatal("SendFile 返回 0")
+	}
+	// 先确保 B 已收到 offer（pending 建立），再取消——避免 offer/cancel 到达顺序竞态
+	offer := waitEvent(t, nodeB, EvFileOfferIn, 5*time.Second)
+	if !nodeB.HasPendingOffer(offer.FileID) {
+		t.Fatal("B 应持有待确认 offer")
+	}
+
+	// 发送端取消（此时处于等待 ACK 阶段）
+	nodeA.CancelSendFile(fileID)
+	// A 应收到 EvTransferCancel「已取消」
+	e := waitEvent(t, nodeA, EvTransferCancel, 5*time.Second)
+	if e.Reason != "已取消" || e.FileID != fileID {
+		t.Fatalf("取消事件不符: %+v", e)
+	}
+	// 对端 B 收到 MsgFileCancel 后应清理待确认 offer
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && nodeB.HasPendingOffer(fileID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if nodeB.HasPendingOffer(fileID) {
+		t.Fatal("对端待确认 offer 未被取消消息清理")
+	}
+	t.Logf("取消验证通过: fileId=%d", fileID)
+}

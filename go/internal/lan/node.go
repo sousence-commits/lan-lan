@@ -234,7 +234,11 @@ func (n *Node) handleMsgConn(conn net.Conn, peerIP string, peerPort uint16) {
 		case MsgFileCancel:
 			fileID, ok := r.U32()
 			if ok {
-				n.ftm.CancelRecv(fileID)
+				// 对端取消：清掉待确认 offer（别再等用户确认），并取消本端会话
+				n.pendMu.Lock()
+				delete(n.pending, fileID)
+				n.pendMu.Unlock()
+				n.ftm.CancelFile(fileID)
 			}
 		case MsgImage:
 			senderName, fileName, img, ok := DecodeImageFields(payload[2:])
@@ -324,6 +328,12 @@ func (n *Node) SendImage(peer Peer, name string, img []byte) bool {
 func (n *Node) SendFile(peer Peer, filePath string) uint32 {
 	return n.ftm.StartSend(peer, filePath)
 }
+
+// CancelSendFile 取消本机发起的文件发送（通知对端停止接收）
+func (n *Node) CancelSendFile(fileID uint32) { n.ftm.CancelSend(fileID) }
+
+// CancelRecvFile 取消本机接收的文件（通知对端停止发送）
+func (n *Node) CancelRecvFile(fileID uint32) { n.ftm.CancelRecv(fileID) }
 
 // AcceptFile 确认接收文件 offer；destDir 为接收端选择的保存目录（空 => 默认）
 func (n *Node) AcceptFile(fileID uint32, destDir string) {

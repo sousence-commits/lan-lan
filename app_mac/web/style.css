@@ -132,21 +132,28 @@ body{
 .msg-img{max-width:240px;max-height:240px;border-radius:8px;display:block;}
 .msg-img-ph{font-size:13px;}
 
-/* ----- 文件传输进度（挂在消息气泡内） ----- */
+/* ----- 文件传输进度（挂在消息气泡内，紧凑样式） ----- */
 .msg-progress{
-  margin-top:8px;background:rgba(255,255,255,.94);border:1px solid var(--border);
-  border-radius:8px;padding:7px 9px;font-size:12px;color:var(--text);
+  margin-top:6px;background:rgba(255,255,255,.94);border:1px solid var(--border);
+  border-radius:8px;padding:5px 8px;font-size:12px;color:var(--text);
 }
 .msg-progress .mp-top{display:flex;align-items:center;gap:8px;}
-.msg-progress .mp-track{flex:1;height:6px;background:var(--bg);border-radius:4px;overflow:hidden;}
+.msg-progress .mp-track{flex:1;height:5px;background:var(--bg);border-radius:4px;overflow:hidden;}
 .msg-progress .mp-fill{height:100%;background:var(--accent);width:0%;transition:width .2s;border-radius:4px;}
 .msg-progress .mp-fill.done{background:var(--green);}
 .msg-progress .mp-fill.fail{background:var(--red);}
+.msg-progress .mp-fill.cancel{background:var(--muted);}
 .msg-progress .mp-text{font-size:11px;white-space:nowrap;}
 .msg-progress .mp-text.sending{color:var(--muted);}
 .msg-progress .mp-text.done{color:var(--green);font-weight:600;}
 .msg-progress .mp-text.fail{color:var(--red);font-weight:600;}
-.msg-progress.mp-static{padding:5px 9px;}
+.msg-progress .mp-text.cancel{color:var(--muted);font-weight:600;}
+.msg-progress .mp-cancel{
+  flex-shrink:0;border:1px solid var(--border);background:var(--bg);border-radius:6px;
+  padding:2px 8px;font-size:11px;cursor:pointer;color:var(--muted);font-family:inherit;
+}
+.msg-progress .mp-cancel:hover{border-color:var(--red);color:var(--red);}
+.msg-progress.mp-static{padding:4px 8px;}
 
 /* ----- 输入区 ----- */
 .chat-input{background:var(--panel);border-top:1px solid var(--border);padding:10px 16px;}
