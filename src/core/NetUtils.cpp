@@ -25,6 +25,7 @@
   #include <netinet/tcp.h>
   #include <arpa/inet.h>
   #include <ifaddrs.h>
+  #include <net/if.h>
   #include <netdb.h>
   #include <sys/types.h>
   #include <fcntl.h>
