@@ -32,7 +32,7 @@ endif()
 add_executable(core_test src/test/core_test.cpp)
 target_link_libraries(core_test PRIVATE lan_core)
 
-# ---------- 网页版服务端（无 Qt：核心层 + 内置 HTTP/SSE 服务，浏览器当界面） ----------
+# ---------- 网页版服务端（核心层 + 内置 HTTP/SSE 服务，浏览器当界面） ----------
 add_executable(lanserve src/server/lanserve.cpp)
 target_link_libraries(lanserve PRIVATE lan_core)
 if(MSVC)
@@ -40,28 +40,4 @@ if(MSVC)
 endif()
 if(WIN32)
     set_target_properties(lanserve PROPERTIES WIN32_EXECUTABLE OFF)  # 控制台程序，便于看日志
-endif()
-
-# ---------- GUI（Qt6 Widgets，可选：未安装 Qt 时自动跳过） ----------
-find_package(Qt6 COMPONENTS Widgets QUIET)
-if(Qt6_FOUND)
-    set(CMAKE_AUTOMOC ON)
-    set(CMAKE_AUTOUIC ON)
-    set(CMAKE_AUTORCC ON)
-    # 禁用 Qt 入口点（避免 MinGW __imp___argc 链接问题）
-    set(QT_FEATURE_entrypoint OFF CACHE BOOL "" FORCE)
-    add_executable(lanchat MACOSX_BUNDLE
-        src/gui/main.cpp
-        src/gui/MainWindow.cpp
-        src/gui/Avatar.cpp
-        src/gui/ChatView.cpp
-        src/gui/PeerList.cpp
-    )
-    target_link_libraries(lanchat PRIVATE Qt6::Widgets lan_core)
-    if(WIN32)
-        set_target_properties(lanchat PROPERTIES WIN32_EXECUTABLE ON qt_no_entrypoint ON)
-    endif()
-    message(STATUS "Qt6 已找到 —— 将构建 GUI (lanchat)")
-else()
-    message(STATUS "Qt6 未找到 —— 仅构建核心库与测试 (core_test)")
 endif()
