@@ -5,8 +5,11 @@ web_build/
 *.o
 *.obj
 
-# 平台交付目录中的运行产物（启动脚本与 web/ 保留）
+# 平台交付目录可执行文件与运行产物（可执行文件由构建脚本生成，不入库；启动脚本与 web/ 保留）
+app_window/*.exe
+app_window/*.dll
 app_mac/lanserve
+app_mac/lanserve-*
 app_mac/.lanserve.port
 app_window/.lanserve.port
 app_linux/

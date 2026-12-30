@@ -16,7 +16,7 @@
 //   POST /api/accept-file       ?fileId=&dest=       确认接收（dest=保存目录，可选）
 //   POST /api/reject-file       ?fileId=&reason=     拒绝接收
 //   POST /api/cancel-file       ?fileId=             取消进行中的文件传输（发送端/接收端均可）
-//   GET  /api/history           ?peerKey=&limit=     本地聊天记录
+//   GET  /api/history           ?peerKey=&limit=&before=  本地聊天记录（before=记录id 向上分页取更早）
 //   GET  /api/dests             可选的保存目录列表
 //
 // 与 C++ 版协议字节级兼容，新旧版本可互通。
@@ -564,7 +564,18 @@ func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 			limit = v
 		}
 	}
-	records, err := a.store.History(peerKey, limit)
+	// 分页加载：before=<记录id> 时返回比该 id 更早的记录（往上翻加载历史）；否则返回最新 limit 条
+	var records []lan.ChatRecord
+	var err error
+	if b := r.URL.Query().Get("before"); b != "" {
+		if bid, pe := strconv.ParseInt(b, 10, 64); pe == nil {
+			records, err = a.store.HistoryBefore(peerKey, bid, limit)
+		} else {
+			records, err = a.store.History(peerKey, limit)
+		}
+	} else {
+		records, err = a.store.History(peerKey, limit)
+	}
 	if err != nil {
 		writeErr(w, 500, "读取历史失败: "+err.Error())
 		return

@@ -19,7 +19,10 @@ let notifReady = false;    // 浏览器通知权限是否已授予
 let offers = {};           // fileId -> {name, size, peerKey, peerName}
 let offerQueue = [];       // 待展示的文件 offer（fileId 顺序）
 let offerShown = false;
-let historyLoaded = {};    // key -> 是否已加载过本地历史
+let histMeta = {};         // key -> {loaded, oldestId, hasMore, loading} 历史分页状态
+let pendingItems = [];     // 待发送附件 [{file, url}]（粘贴截图 / 拖拽 / 选择文件）
+let newMsgCount = 0;       // 「往上翻看历史」时新收到的消息条数（回到底部提示用）
+const CHAT_PAGE = 50;      // 历史分页每页条数（首屏不全量加载，往上翻再动态加载）
 let dests = null;          // 可选保存目录缓存
 let es = null;
 
@@ -96,7 +99,8 @@ function renderPeers(){
 }
 
 // ===================== 渲染：聊天 =====================
-function renderChat(){
+// mode: 'bottom'=滚到最新；'preserve'=上翻加载历史时保持阅读位置；'none'=不打断；缺省=在底部则自动滚到最新、否则保持位置
+function renderChat(mode){
   const box=$('chatMessages');
   const p=selectedKey? peers[selectedKey]:null;
   if(!p){
@@ -108,6 +112,9 @@ function renderChat(){
     $('sendBtn').disabled=true;
     return;
   }
+  // 重绘前先记录滚动位置与「是否在底部附近」，供重绘后恢复/决定滚动
+  const prevTop=box.scrollTop, prevH=box.scrollHeight;
+  const nearBottom=(prevH - prevTop - box.clientHeight) < 80;
   $('sendBtn').disabled=false;
   $('chatName').textContent=p.name;
   $('chatIp').textContent=p.ip+' : '+p.port;
@@ -118,7 +125,14 @@ function renderChat(){
   box.innerHTML='';
   const selfName=self? self.name : '';
   msgs.forEach(m=>{ box.appendChild(buildMsgRow(m, p.name, selfName)); });
-  box.scrollTop=box.scrollHeight;
+  // 滚动策略：新消息到达且人在底部 → 自动滚到最新；上翻加载历史 → 保持阅读位置；其余不打断
+  if(mode==='bottom' || (mode===undefined && nearBottom)){
+    box.scrollTop=box.scrollHeight;
+  }else if(mode==='preserve'){
+    box.scrollTop=prevTop + (box.scrollHeight - prevH);
+  }else{ // 'none' 或缺省且不在底部：恢复原阅读位置（新消息只追加在底部，上方内容不变）
+    box.scrollTop=prevTop;
+  }
 }
 
 // 构建一条消息行（文件消息的进度/状态挂在气泡内，见 updateTransferUI）
@@ -353,48 +367,86 @@ function handleEvent(e){
 function addMessage(key, dir, kind, text, name, size, fileId, status, reason, imgId){
   if(!messages[key]) messages[key]=[];
   messages[key].push({dir, kind, text:text||'', name:name||'', size:size||0, time:Date.now(), fileId:fileId||0, status:status||'', reason:reason||'', imgId:imgId||0});
-  if(key===selectedKey) renderChat();
+  if(key===selectedKey){
+    const box=$('chatMessages');
+    const nearBottom=(box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
+    renderChat(); // 智能滚动：在底部则自动滚到最新，否则保持阅读位置
+    if(dir==='in' && !nearBottom) showNewMsgPill(); // 上翻历史时收到新消息：给出「回到底部」提示
+  }
 }
 function updateSelfInfo(){ if(self) $('selfText').textContent=self.name+'（'+self.ip+'）'; }
 
-// ===================== 本地聊天记录 =====================
+// ===================== 本地聊天记录（分页：首屏只加载最近一页，往上翻再动态加载更早） =====================
+function recToMsg(rec){
+  return {
+    dir:rec.dir, kind:rec.kind, text:rec.text||'', name:rec.name||'',
+    size:rec.size||0, time:rec.ts||0, fileId:0,
+    status:rec.status||'', reason:rec.reason||'',
+    imgId: rec.kind==='image'? (rec.id||0) : 0 // 图片消息凭记录 ID 回显
+  };
+}
+// 首屏：只取最近 CHAT_PAGE 条，不全量加载
 function loadHistory(key){
-  if(historyLoaded[key]) return;
-  historyLoaded[key]=true;
-  fetch('/api/history?peerKey='+encodeURIComponent(key)+'&limit=500')
+  const meta=histMeta[key];
+  if(meta && meta.loaded) return; // 已加载过首屏
+  fetch('/api/history?peerKey='+encodeURIComponent(key)+'&limit='+CHAT_PAGE)
     .then(r=>r.json())
     .then(d=>{
       const recs=(d.records||[]);
-      const hist=recs.map(rec=>({
-        dir:rec.dir, kind:rec.kind, text:rec.text||'', name:rec.name||'',
-        size:rec.size||0, time:rec.ts||0, fileId:0,
-        status:rec.status||'', reason:rec.reason||'',
-        imgId: rec.kind==='image'? (rec.id||0) : 0 // 图片消息凭记录 ID 回显
-      }));
-      messages[key]=(hist||[]).concat(messages[key]||[]);
-      if(key===selectedKey) renderChat();
+      messages[key]=recs.map(recToMsg).concat(messages[key]||[]);
+      histMeta[key]={loaded:true, oldestId: recs.length? recs[0].id : 0, hasMore: recs.length>=CHAT_PAGE, loading:false};
+      if(key===selectedKey) renderChat('bottom'); // 初始视图滚到最新
     })
     .catch(()=>{});
+}
+// 往上翻到顶部时：用最早记录的 id 作为 before 拉取更早一页，并保持阅读位置
+function loadMoreHistory(key){
+  const meta=histMeta[key];
+  if(!meta || !meta.loaded || meta.loading || !meta.hasMore) return;
+  meta.loading=true;
+  fetch('/api/history?peerKey='+encodeURIComponent(key)+'&before='+meta.oldestId+'&limit='+CHAT_PAGE)
+    .then(r=>r.json())
+    .then(d=>{
+      const recs=(d.records||[]);
+      meta.loading=false;
+      if(recs.length===0){ meta.hasMore=false; return; } // 没有更早的消息了
+      messages[key]=recs.map(recToMsg).concat(messages[key]||[]);
+      meta.oldestId=recs[0].id;
+      meta.hasMore=recs.length>=CHAT_PAGE;
+      if(key===selectedKey) renderChat('preserve'); // 保持当前阅读位置，不被打断
+    })
+    .catch(()=>{ meta.loading=false; });
 }
 
 // ===================== 选择 / 发送 =====================
 function selectPeer(key){
   selectedKey=key; unread[key]=0;
+  hideNewMsgPill(); // 切换朋友时清掉「回到底部」提示
   ensureNotification(); // 用户手势下再请求一次通知权限（更易获授权）
   renderPeers();
-  loadHistory(key); // 异步加载，到达后自动重绘
+  loadHistory(key); // 异步加载首屏（最近一页），到达后自动重绘
   renderChat(); $('msgInput').focus();
 }
 
-function sendText(){
+// 统一发送：文字 + 待发送附件（粘贴截图 / 拖拽 / 选择文件）一起发出
+function sendAll(){
   const txt=$('msgInput').value.trim();
-  if(!txt) return;
+  const files=pendingItems.map(it=>it.file);
+  if(!txt && files.length===0) return; // 没内容可发
   if(!selectedKey){ toast('请先选择一个朋友', true); return; }
   const p=peers[selectedKey];
   if(!p||!p.online){ toast('对方不在线', true); return; }
+  // 立即清空输入区（乐观）：文字与附件离开输入框，后台发送
+  $('msgInput').value='';
+  clearPending();
+  if(txt) sendTextRaw(txt);
+  files.forEach(f=>sendAny(f)); // 图片走消息通道，其余文件走传输管线
+}
+// 发送纯文字（假定 selectedKey / 在线已校验）
+function sendTextRaw(txt){
   fetch('/api/send-text?peerKey='+encodeURIComponent(selectedKey)+'&text='+encodeURIComponent(txt),{method:'POST'})
     .then(r=>r.json()).then(d=>{
-      if(d.ok){ addMessage(selectedKey,'out','text',txt,self?self.name:'',0,0,'','',0); $('msgInput').value=''; renderChat(); }
+      if(d.ok){ addMessage(selectedKey,'out','text',txt,self?self.name:'',0,0,'','',0); }
       else toast('发送失败', true);
     }).catch(()=>toast('发送失败（网络）', true));
 }
@@ -491,6 +543,62 @@ function sendAny(file){
   sendFile(file);
 }
 
+// ===================== 待发送附件（粘贴截图 / 拖拽 / 选择文件，按「发送」才一起发出） =====================
+function addPending(file){
+  if(!file) return;
+  const url=isImageFile(file.name)? URL.createObjectURL(file) : null; // 图片缩略图用 object URL，普通文件不需缩略图
+  pendingItems.push({file, url});
+  renderPending();
+}
+function removePending(i){
+  const it=pendingItems[i];
+  if(it && it.url) URL.revokeObjectURL(it.url); // 释放缩略图，避免内存泄漏
+  pendingItems.splice(i,1);
+  renderPending();
+}
+function clearPending(){
+  pendingItems.forEach(it=>{ if(it.url) URL.revokeObjectURL(it.url); });
+  pendingItems=[];
+  renderPending();
+}
+function renderPending(){
+  const strip=$('pendingStrip');
+  if(!strip) return;
+  strip.innerHTML='';
+  if(pendingItems.length===0){ strip.hidden=true; return; }
+  strip.hidden=false;
+  pendingItems.forEach((it,i)=>{
+    const chip=document.createElement('div'); chip.className='pending-chip';
+    if(it.url){
+      const img=document.createElement('img'); img.className='pending-thumb'; img.src=it.url; img.alt=it.file.name;
+      chip.appendChild(img);
+    }else{
+      const ic=document.createElement('span'); ic.className='pending-icon'; ic.textContent='📄';
+      chip.appendChild(ic);
+    }
+    const nm=document.createElement('span'); nm.className='pending-name'; nm.textContent=it.file.name+'（'+fmtSize(it.file.size)+'）';
+    chip.appendChild(nm);
+    const rm=document.createElement('button'); rm.className='pending-remove'; rm.textContent='×'; rm.title='移除';
+    rm.addEventListener('click',()=>removePending(i));
+    chip.appendChild(rm);
+    strip.appendChild(chip);
+  });
+}
+
+// ===================== 「回到底部」提示（往上翻历史时收到新消息才显示） =====================
+function showNewMsgPill(){
+  newMsgCount++;
+  const pill=$('newMsgPill');
+  if(!pill) return;
+  pill.textContent='↓ '+newMsgCount+' 条新消息';
+  pill.hidden=false;
+}
+function hideNewMsgPill(){
+  newMsgCount=0;
+  const pill=$('newMsgPill');
+  if(pill) pill.hidden=true;
+}
+
 // ===================== 文件接收确认 =====================
 function loadDests(){
   if(dests) return;
@@ -545,12 +653,12 @@ function setupDragDrop(){
   document.addEventListener('dragleave',(e)=>{ if(!e.relatedTarget) document.body.classList.remove('dragging'); });
   document.addEventListener('drop',(e)=>{
     e.preventDefault(); document.body.classList.remove('dragging');
-    if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) sendAny(e.dataTransfer.files[0]);
+    if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addPending(e.dataTransfer.files[0]); // 加入待发送区，按「发送」才发出
   });
 }
 
-// ===================== 粘贴发送（截图/复制的图片） =====================
-// 剪贴板里的图片通常没有文件名，按类型生成「截图_时间.png」再走统一发送路由
+// ===================== 粘贴截图（放入待发送区，按「发送」才发出，可与文字一起发） =====================
+// 剪贴板里的图片通常没有文件名，按类型生成「截图_时间.png」
 function stampName(ext){
   const d=new Date(); const p=n=>String(n).padStart(2,'0');
   return '截图_'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+'.'+ext;
@@ -569,7 +677,8 @@ function setupPaste(){
     e.preventDefault();
     const ext=(imgBlob.type.split('/')[1]||'png').replace('jpeg','jpg');
     const f=new File([imgBlob], stampName(ext), {type:imgBlob.type||'image/png'});
-    sendAny(f);
+    addPending(f); // 不立即发送：进入待发送区，点「发送」时与输入框文字一起发出
+    toast('截图已加入待发送，点「发送」发出');
   });
 }
 
@@ -588,12 +697,28 @@ function init(){
   setupDragDrop();
   setupPaste();
   ensureNotification(); // 请求浏览器通知权限（新消息提醒）
-  $('sendBtn').addEventListener('click', sendText);
-  $('msgInput').addEventListener('keydown',(e)=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendText(); } });
+  $('sendBtn').addEventListener('click', sendAll); // 文字 + 待发送附件一起发出
+  $('msgInput').addEventListener('keydown',(e)=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendAll(); } });
   $('pickFileBtn').addEventListener('click',()=>$('fileInput').click());
-  $('fileInput').addEventListener('change',(e)=>{ if(e.target.files.length) sendAny(e.target.files[0]); e.target.value=''; });
+  $('fileInput').addEventListener('change',(e)=>{ if(e.target.files.length) addPending(e.target.files[0]); e.target.value=''; }); // 加入待发送区
   $('refreshBtn').addEventListener('click', refreshState);
   $('offerAccept').addEventListener('click',()=>resolveOffer(true));
   $('offerReject').addEventListener('click',()=>resolveOffer(false));
+  // 聊天区滚动：滚到顶部时动态加载更早历史（分页）；滚回底部时隐藏「回到底部」提示
+  $('chatMessages').addEventListener('scroll', ()=>{
+    const box=$('chatMessages');
+    const nearBottom=(box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
+    if(nearBottom) hideNewMsgPill();
+    if(selectedKey && box.scrollTop<=20){
+      const meta=histMeta[selectedKey];
+      if(meta && meta.loaded && meta.hasMore && !meta.loading) loadMoreHistory(selectedKey); // 上翻到顶：加载更早一页
+    }
+  });
+  // 「回到底部」提示：点击滚到最新消息
+  $('newMsgPill').addEventListener('click', ()=>{
+    const box=$('chatMessages');
+    box.scrollTop=box.scrollHeight;
+    hideNewMsgPill();
+  });
 }
 document.addEventListener('DOMContentLoaded', init);

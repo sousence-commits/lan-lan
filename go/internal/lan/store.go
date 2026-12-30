@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -106,6 +107,25 @@ func (s *Store) Append(rec ChatRecord) int64 {
 	return id
 }
 
+// scanChatRows 把查询结果行读入记录切片（跳过损坏行）；不含图片 BLOB
+func scanChatRows(rows *sql.Rows) ([]ChatRecord, error) {
+	var out []ChatRecord
+	for rows.Next() {
+		var rec ChatRecord
+		var size int64
+		if err := rows.Scan(&rec.ID, &rec.Ts, &rec.PeerKey, &rec.Peer, &rec.Dir, &rec.Kind,
+			&rec.Text, &rec.Name, &size, &rec.Status, &rec.Reason, &rec.SelfName); err != nil {
+			continue // 跳过损坏行
+		}
+		rec.Size = uint64(size)
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // History 读取某 peer 的历史记录（最多 limit 条，按时间正序）；不含图片 BLOB
 func (s *Store) History(peerKey string, limit int) ([]ChatRecord, error) {
 	s.mu.Lock()
@@ -122,22 +142,52 @@ func (s *Store) History(peerKey string, limit int) ([]ChatRecord, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ChatRecord
-	for rows.Next() {
-		var rec ChatRecord
-		var size int64
-		if err := rows.Scan(&rec.ID, &rec.Ts, &rec.PeerKey, &rec.Peer, &rec.Dir, &rec.Kind,
-			&rec.Text, &rec.Name, &size, &rec.Status, &rec.Reason, &rec.SelfName); err != nil {
-			continue // 跳过损坏行
-		}
-		rec.Size = uint64(size)
-		out = append(out, rec)
-	}
-	if err := rows.Err(); err != nil {
+	out, err := scanChatRows(rows)
+	if err != nil {
 		return nil, err
 	}
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// HistoryBefore 读取比 beforeID 更早的历史记录（最多 limit 条，按时间正序）；不含图片 BLOB。
+// 用于聊天历史分页加载：前端首屏取最新一页，往上翻时用最早记录的 id 作为 beforeID 拉取更早记录。
+func (s *Store) HistoryBefore(peerKey string, beforeID int64, limit int) ([]ChatRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q := "SELECT id, ts, peer_key, peer, dir, kind, text, name, size, status, reason, self_name FROM chat"
+	conds := []string{}
+	args := []any{}
+	if peerKey != "" {
+		conds = append(conds, "peer_key = ?")
+		args = append(args, peerKey)
+	}
+	if beforeID > 0 {
+		conds = append(conds, "id < ?")
+		args = append(args, beforeID)
+	}
+	if len(conds) > 0 {
+		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	// 取「最近 limit 条更早记录」：按 id 倒序 + LIMIT，再反转成时间正序
+	q += " ORDER BY id DESC"
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out, err := scanChatRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
 }

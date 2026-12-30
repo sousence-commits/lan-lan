@@ -156,7 +156,31 @@ body{
 .msg-progress.mp-static{padding:4px 8px;}
 
 /* ----- 输入区 ----- */
-.chat-input{background:var(--panel);border-top:1px solid var(--border);padding:10px 16px;}
+.chat-input{background:var(--panel);border-top:1px solid var(--border);padding:10px 16px;position:relative;}
+/* 「回到底部」提示：往上翻历史时收到新消息才浮现，悬在输入区上方 */
+.newmsg-pill{
+  position:absolute;top:-36px;right:16px;z-index:10;
+  background:var(--accent);color:#fff;border:none;border-radius:16px;
+  padding:5px 14px;font-size:12px;font-weight:600;cursor:pointer;
+  box-shadow:var(--shadow);font-family:inherit;
+}
+.newmsg-pill:hover{background:var(--accent-deep);}
+.newmsg-pill[hidden]{display:none;}
+/* 待发送附件区：粘贴截图 / 拖拽 / 选择的文件，按「发送」才一起发出 */
+.pending-strip{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;}
+.pending-strip[hidden]{display:none;}
+.pending-chip{
+  display:flex;align-items:center;gap:6px;background:var(--bg);
+  border:1px solid var(--border);border-radius:8px;padding:4px 8px;font-size:12px;
+}
+.pending-chip .pending-thumb{width:36px;height:36px;object-fit:cover;border-radius:6px;}
+.pending-chip .pending-icon{font-size:16px;}
+.pending-chip .pending-name{max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text);}
+.pending-chip .pending-remove{
+  border:none;background:none;cursor:pointer;color:var(--muted);
+  font-size:15px;padding:0 4px;font-family:inherit;
+}
+.pending-chip .pending-remove:hover{color:var(--red);}
 .file-bar{display:flex;align-items:center;gap:10px;margin-bottom:8px;}
 .file-btn{
   background:var(--bg);border:1px solid var(--border);border-radius:8px;

@@ -5,6 +5,7 @@ package lan
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 )
 
@@ -58,5 +59,42 @@ func TestStoreRoundTrip(t *testing.T) {
 	limited, err := s.History("1.2.3.4:100", 2)
 	if err != nil || len(limited) != 2 || limited[0].ID != id3-1 {
 		t.Fatalf("limit 截尾不符: n=%d", len(limited))
+	}
+}
+
+// TestHistoryBefore 验证历史分页：首屏取最新一页，往上翻用 before 取更早记录（正序）
+func TestHistoryBefore(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore 失败: %v", err)
+	}
+	defer s.Close()
+
+	// 依次插入 5 条文本记录（id 递增）
+	var ids []int64
+	for i := 0; i < 5; i++ {
+		id := s.Append(ChatRecord{PeerKey: "1.1.1.1:1", Peer: "A", Dir: "out", Kind: "text", Text: fmt.Sprintf("msg%d", i)})
+		ids = append(ids, id)
+	}
+	// 首屏：最新 3 条（ids[2..4]），时间正序
+	latest, err := s.History("1.1.1.1:1", 3)
+	if err != nil || len(latest) != 3 || latest[0].ID != ids[2] || latest[2].ID != ids[4] {
+		t.Fatalf("History 最新3条不符: n=%d err=%v", len(latest), err)
+	}
+	// 上翻：before=ids[2]（比第3条更早）应返回 ids[0..1]，正序
+	older, err := s.HistoryBefore("1.1.1.1:1", ids[2], 3)
+	if err != nil || len(older) != 2 || older[0].ID != ids[0] || older[1].ID != ids[1] {
+		t.Fatalf("HistoryBefore 不符: n=%d err=%v %+v", len(older), err, older)
+	}
+	// before=ids[0] 应为空（没有比首条更早的记录）
+	none, err := s.HistoryBefore("1.1.1.1:1", ids[0], 3)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("HistoryBefore 应为空: n=%d err=%v", len(none), err)
+	}
+	// 跨 peer 隔离：别的 peer 不受影响
+	other, err := s.HistoryBefore("9.9.9.9:1", ids[3], 3)
+	if err != nil || len(other) != 0 {
+		t.Fatalf("跨 peer 应为空: n=%d err=%v", len(other), err)
 	}
 }
