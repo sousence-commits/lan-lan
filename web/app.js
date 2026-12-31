@@ -533,6 +533,55 @@ function sendFile(file){
   });
 }
 
+// ===================== 原生选件框直发 =====================
+// 点「选择文件」=> 本机服务弹原生选件框（Windows PowerShell / macOS osascript）拿路径
+// => 本机服务直接从磁盘读并经 TCP 发给对方。不经过浏览器上传、不写暂存 => 没有「上传中」阶段。
+let activePickDialog = null; // 正在等待的原生选件框 dialogId（防止重复弹框）
+function pickAndSendFile(){
+  if(activePickDialog){ toast('已有文件选择进行中，请先完成当前选择', true); return; }
+  if(!selectedKey){ toast('请先选择一个朋友', true); return; }
+  const p=peers[selectedKey];
+  if(!p||!p.online){ toast('对方不在线', true); return; }
+  fetch('/api/pick-file?peerKey='+encodeURIComponent(selectedKey),{method:'POST'})
+    .then(r=>r.json()).then(d=>{
+      if(!d.ok||!d.dialogId){ toast('打开文件选择框失败：'+(d.error||''), true); return; }
+      activePickDialog=d.dialogId;
+      toast('已打开文件选择框，请选择要发送的文件…');
+      pollPickResult(d.dialogId);
+    }).catch(()=>toast('打开文件选择框失败（网络）', true));
+}
+// 轮询原生选件框结果：waiting=用户还在选；done=取到路径（或取消/失败）
+function pollPickResult(dialogId){
+  const timer=setInterval(()=>{
+    fetch('/api/pick-file-result?dialogId='+encodeURIComponent(dialogId))
+      .then(r=>r.json()).then(d=>{
+        if(d.status==='waiting') return; // 继续等用户操作选件框
+        clearInterval(timer); activePickDialog=null;
+        if(!d.ok){
+          if(d.error && d.error.indexOf('取消')>=0) toast('已取消文件选择');
+          else toast('文件选择失败：'+(d.error||''), true);
+          return;
+        }
+        sendFileByPath(d.path); // 拿到路径 => 本机服务直接读盘发送
+      })
+      .catch(()=>{ clearInterval(timer); activePickDialog=null; toast('查询选择结果失败（网络）', true); });
+  },400);
+}
+// 按路径直发：本机服务直接读盘发送，进度走现有 SSE 传输事件
+function sendFileByPath(path){
+  const name=path.split(/[\\/]/).pop(); // 文件名（显示用）
+  fetch('/api/send-file-path?peerKey='+encodeURIComponent(selectedKey)+'&path='+encodeURIComponent(path))
+    .then(r=>r.json()).then(d=>{
+      if(d.ok){
+        transfers[d.fileId]={name:d.name||name, transferred:0, total:d.size||0, dir:'out', status:'sending'};
+        addMessage(selectedKey,'out','file','',d.name||name,d.size||0,d.fileId,'','',0); // addMessage 内部已滚到最新，transfers 已就位 => 直接显示进度条
+        toast('已发起传输：'+(d.name||name));
+      }else{
+        toast('发起传输失败：'+(d.error||''), true);
+      }
+    }).catch(()=>toast('发起传输失败（网络）', true));
+}
+
 // 取消进行中的文件传输（发送端/接收端）
 function cancelTransfer(fileId){
   const t=transfers[fileId];
@@ -730,8 +779,8 @@ function init(){
   ensureNotification(); // 请求浏览器通知权限（新消息提醒）
   $('sendBtn').addEventListener('click', sendAll); // 文字 + 待发送附件一起发出
   $('msgInput').addEventListener('keydown',(e)=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendAll(); } });
-  $('pickFileBtn').addEventListener('click',()=>$('fileInput').click());
-  $('fileInput').addEventListener('change',(e)=>{ if(e.target.files.length) addPending(e.target.files[0]); e.target.value=''; }); // 加入待发送区
+  $('pickFileBtn').addEventListener('click', pickAndSendFile); // 原生选件框直发（本机服务弹框拿路径，不上传）
+  $('fileInput').addEventListener('change',(e)=>{ if(e.target.files.length) addPending(e.target.files[0]); e.target.value=''; }); // 备用：浏览器选文件加入待发送区
   $('refreshBtn').addEventListener('click', refreshState);
   $('offerAccept').addEventListener('click',()=>resolveOffer(true));
   $('offerReject').addEventListener('click',()=>resolveOffer(false));

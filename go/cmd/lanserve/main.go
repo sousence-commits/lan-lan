@@ -11,6 +11,9 @@
 //   GET  /api/events            SSE 实时事件流
 //   POST /api/send-text         ?peerKey=&text=      发送文本
 //   POST /api/send-file         ?peerKey=&name=      body=原始文件字节（暂存->发送）
+//   POST /api/pick-file         ?peerKey=            弹本机原生选件框（仅限本机回环），返回 dialogId
+//   GET  /api/pick-file-result  ?dialogId=           轮询原生选件框结果（仅限本机回环）
+//   POST /api/send-file-path    ?peerKey=&path=      按路径直发（本机服务直接读盘，不上传/不暂存，仅限本机回环）
 //   POST /api/send-image        ?peerKey=&name=      body=图片字节（≤10MB，消息通道单帧）
 //   GET  /api/image/<id>        图片数据（SQLite BLOB，聊天回显）
 //   POST /api/accept-file       ?fileId=&dest=       确认接收（dest=保存目录，可选）
@@ -108,7 +111,20 @@ type App struct {
 	metaMu sync.Mutex
 	meta   map[uint32]fileMeta
 
+	// 原生文件选择（按路径直发）：dialogId -> 选择状态（前端弹原生框，轮询结果）
+	pickMu  sync.Mutex
+	picks   map[string]*pickState
+	pickSeq uint64
+
 	running bool
+}
+
+// pickState 一次原生文件选择框的状态（done 后由前端取走结果并删除）
+type pickState struct {
+	done    bool
+	path    string
+	errMsg  string
+	created time.Time
 }
 
 var app App
@@ -438,6 +454,129 @@ func (a *App) handleSendFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "fileId": fileID, "size": written})
 }
 
+// ===================== 原生选件框 + 按路径直发（仅限本机回环访问） =====================
+
+// isLocalRequest 判断请求是否来自本机回环地址（网页界面与服务同机）。
+// 原生选件框 / 按路径直发端点只对本机开放：防止局域网内其它机器调用这些端点
+// 读取本机任意文件（HTTP 服务监听所有网卡，必须挡住远程调用）。
+func isLocalRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// handlePickFile 弹出本机原生文件选择框（Windows PowerShell / macOS osascript），立即返回 dialogId。
+// 选件框在后台 goroutine 阻塞等待用户操作；前端轮询 /api/pick-file-result 取结果。
+func (a *App) handlePickFile(w http.ResponseWriter, r *http.Request) {
+	if !isLocalRequest(r) {
+		writeErr(w, 403, "仅限本机访问")
+		return
+	}
+	peerKey := r.URL.Query().Get("peerKey")
+	if _, ok := findPeerByKey(peerKey); !ok {
+		writeErr(w, 400, "peer 不存在")
+		return
+	}
+	a.pickMu.Lock()
+	// 懒清理：移除超 2 分钟仍未被取走的失效选择（前端中断轮询等场景）
+	now := time.Now()
+	for id, st := range a.picks {
+		if now.Sub(st.created) > 2*time.Minute {
+			delete(a.picks, id)
+		}
+	}
+	a.pickSeq++
+	id := strconv.FormatUint(a.pickSeq, 10)
+	a.picks[id] = &pickState{created: now}
+	a.pickMu.Unlock()
+
+	go func() {
+		path, err := openFileDialog("选择要发送的文件")
+		a.pickMu.Lock()
+		if st := a.picks[id]; st != nil {
+			st.done = true
+			if err != nil {
+				st.errMsg = err.Error()
+			} else {
+				st.path = path
+			}
+		}
+		a.pickMu.Unlock()
+	}()
+	writeJSON(w, 200, map[string]any{"ok": true, "dialogId": id})
+}
+
+// handlePickFileResult 轮询原生选件框结果（仅限本机）。waiting=用户还在选择；done=已取走结果。
+func (a *App) handlePickFileResult(w http.ResponseWriter, r *http.Request) {
+	if !isLocalRequest(r) {
+		writeErr(w, 403, "仅限本机访问")
+		return
+	}
+	id := r.URL.Query().Get("dialogId")
+	a.pickMu.Lock()
+	st, ok := a.picks[id]
+	if ok && st.done {
+		delete(a.picks, id) // 结果被读取即删除，避免重复取走
+	}
+	a.pickMu.Unlock()
+	if !ok {
+		writeJSON(w, 200, map[string]any{"ok": false, "status": "gone", "error": "选件框不存在或已过期"})
+		return
+	}
+	if !st.done {
+		writeJSON(w, 200, map[string]any{"ok": true, "status": "waiting"})
+		return
+	}
+	if st.errMsg != "" {
+		writeJSON(w, 200, map[string]any{"ok": false, "status": "done", "error": st.errMsg})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "status": "done", "path": st.path})
+}
+
+// handleSendFilePath 按文件路径直发（仅限本机）：本机服务直接从磁盘读取并经 TCP 发给对方，
+// 不经过浏览器上传、也不写暂存文件（省掉「上传中」阶段与 5G 暂存占用）。
+func (a *App) handleSendFilePath(w http.ResponseWriter, r *http.Request) {
+	if !isLocalRequest(r) {
+		writeErr(w, 403, "仅限本机访问")
+		return
+	}
+	peerKey := r.URL.Query().Get("peerKey")
+	peer, ok := findPeerByKey(peerKey)
+	if !ok {
+		writeErr(w, 400, "peer 不存在")
+		return
+	}
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		writeErr(w, 400, "缺 path")
+		return
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		writeErr(w, 400, "文件不存在或不可读: "+err.Error())
+		return
+	}
+	if fi.IsDir() || fi.Size() == 0 {
+		writeErr(w, 400, "不是非空文件")
+		return
+	}
+	name := filepath.Base(path)
+	fileID := app.node.SendFile(peer, path)
+	if fileID == 0 {
+		writeErr(w, 500, "发起传输失败")
+		return
+	}
+	// 只登记元数据（取消方向 + 聊天记录）；绝不放进 uploads —— uploads 会触发暂存清理而误删用户原文件。
+	a.metaMu.Lock()
+	a.meta[fileID] = fileMeta{dir: "out", peerKey: peerKey, peerName: peer.Name, name: name, size: uint64(fi.Size())}
+	a.metaMu.Unlock()
+	writeJSON(w, 200, map[string]any{"ok": true, "fileId": fileID, "size": fi.Size(), "name": name})
+}
+
 const maxImgSize = 10 * 1024 * 1024 // 图片消息上限 10MB（帧上限 16MB 留余量）
 
 // handleSendImage 发送图片消息：body=图片字节，存 SQLite（dir=out）并走消息通道单帧发送
@@ -656,6 +795,12 @@ func (a *App) handler(w http.ResponseWriter, r *http.Request) {
 		a.handleSendText(w, r)
 	case "/api/send-file":
 		a.handleSendFile(w, r)
+	case "/api/pick-file":
+		a.handlePickFile(w, r)
+	case "/api/pick-file-result":
+		a.handlePickFileResult(w, r)
+	case "/api/send-file-path":
+		a.handleSendFilePath(w, r)
 	case "/api/send-image":
 		a.handleSendImage(w, r)
 	case "/api/accept-file":
@@ -789,6 +934,7 @@ func main() {
 	app.hub = newSSEHub()
 	app.uploads = map[uint32]string{}
 	app.meta = map[uint32]fileMeta{}
+	app.picks = map[string]*pickState{}
 	app.running = true
 
 	if err := node.Start(); err != nil {
