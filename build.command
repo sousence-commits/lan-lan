@@ -27,8 +27,11 @@ echo "同步网页静态资源 ..."
 rm -rf app_mac/web
 cp -R web app_mac/web
 
+echo "同步启动脚本 ..."
+cp scripts/*.command app_mac/ || exit 1
+
 echo "确保启动脚本可执行 ..."
-chmod +x app_mac/启动网页版.command
+chmod +x app_mac/*.command
 
 echo ""
 echo "构建完成，双击 app_mac/启动网页版.command 即可运行"

@@ -17,7 +17,7 @@ case "$ARCH" in
     *)             PREFERRED="./lanserve-$ARCH" ;;
 esac
 BIN=""
-for p in "$PREFERRED" "./lanserve" "./build_mac/lanserve" "./build/lanserve"; do
+for p in "$PREFERRED" "./lanserve" "../app_mac/lanserve-$ARCH" "../app_mac/lanserve" "./build_mac/lanserve" "./build/lanserve"; do
     if [ -f "$p" ]; then BIN="$p"; break; fi
 done
 if [ -z "$BIN" ]; then
@@ -31,8 +31,9 @@ if [ -z "$BIN" ]; then
 fi
 
 # ---- 找 web 目录 ----
+BIN_DIR_TMP=$(cd "$(dirname "$BIN")" && pwd)
 WEB=""
-for p in "./web" "../web"; do
+for p in "./web" "$BIN_DIR_TMP/web" "../web" "../app_mac/web"; do
     if [ -d "$p" ]; then WEB="$p"; break; fi
 done
 
@@ -87,13 +88,40 @@ fi
 
 grep -v '^LANSERVE_PORT=' "$LOG_FILE" || true
 
-# 用默认浏览器打开实际端口
-open "http://localhost:$ACTUAL_PORT/"
+URL="http://localhost:$ACTUAL_PORT/"
+
+# 等 HTTP 真正可访问（最多 5 秒），避免浏览器打开空白错误页
+for i in $(seq 1 50); do
+    if curl -s -o /dev/null --max-time 1 "$URL" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+
+# 打开浏览器：先走系统默认（open），失败再按常见浏览器逐个尝试
+OPENED=0
+if open "$URL" >/dev/null 2>&1; then
+    OPENED=1
+fi
+if [ "$OPENED" -eq 0 ]; then
+    for APP in "Google Chrome" "Safari" "Microsoft Edge" "Firefox" "Arc" "Brave Browser"; do
+        if [ -d "/Applications/$APP.app" ] && open -a "$APP" "$URL" >/dev/null 2>&1; then
+            OPENED=1
+            break
+        fi
+    done
+fi
+# 顺手把地址复制到剪贴板，手动粘贴即可打开
+printf '%s' "$URL" | pbcopy 2>/dev/null || true
 
 echo "========================================"
 echo "  服务已启动 (PID: $SERVER_PID)"
-echo "  浏览器已打开 http://localhost:$ACTUAL_PORT/"
 echo "========================================"
+echo ""
+if [ "$OPENED" -eq 1 ]; then
+    echo "浏览器已打开 $URL"
+else
+    echo "未能自动打开浏览器，请手动在浏览器访问: $URL"
+    echo "（地址已复制到剪贴板，直接粘贴即可）"
+fi
 echo ""
 echo "提示："
 echo "  · 两台电脑都运行本程序后会自动互相发现"

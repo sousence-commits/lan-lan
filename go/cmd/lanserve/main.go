@@ -804,21 +804,6 @@ func main() {
 		app.store = store
 	}
 
-	fmt.Printf("LANSERVE_PORT=%d\n", chosenHTTP) // 供启动脚本读取实际使用的 HTTP 端口
-	fmt.Println("[lanserve] 网页版服务启动")
-	fmt.Println("  本机:", node.Config().DisplayName, "@", node.Self().PreferredIP)
-	fmt.Println("  网页: http://"+node.Self().PreferredIP+":", chosenHTTP, "/")
-	fmt.Println("  核心端口: TCP", freeService, "/ UDP", freeDisc)
-	fmt.Println("  网页根:", webRoot)
-	fmt.Println("  暂存:", stagingDir)
-	fmt.Println("  聊天记录:", func() string {
-		if app.store != nil {
-			return app.store.Path()
-		}
-		return "(不可用)"
-	}())
-	os.Stdout.Sync()
-
 	// 事件广播
 	go broadcasterLoop()
 
@@ -843,6 +828,22 @@ func main() {
 	// 把实际 HTTP 端口写入 exe 同级 .lanserve.port，方便启动脚本读取
 	portFile := filepath.Join(exeDir(), ".lanserve.port")
 	os.WriteFile(portFile, []byte(strconv.Itoa(chosenHTTP)+"\n"), 0o644)
+
+	// HTTP 监听已在运行，再输出端口信息：启动脚本拿到 LANSERVE_PORT 时浏览器即可访问
+	fmt.Printf("LANSERVE_PORT=%d\n", chosenHTTP) // 供启动脚本读取实际使用的 HTTP 端口
+	fmt.Println("[lanserve] 网页版服务启动")
+	fmt.Println("  本机:", node.Config().DisplayName, "@", node.Self().PreferredIP)
+	fmt.Println("  网页: http://"+node.Self().PreferredIP+":", chosenHTTP, "/")
+	fmt.Println("  核心端口: TCP", freeService, "/ UDP", freeDisc)
+	fmt.Println("  网页根:", webRoot)
+	fmt.Println("  暂存:", stagingDir)
+	fmt.Println("  聊天记录:", func() string {
+		if app.store != nil {
+			return app.store.Path()
+		}
+		return "(不可用)"
+	}())
+	os.Stdout.Sync()
 
 	// 等待退出信号（Ctrl+C / kill）
 	sigCh := make(chan os.Signal, 1)
