@@ -155,13 +155,14 @@ SQLite 存储往返（插入 / 历史 / 图片 BLOB / limit 截尾）与历史�
 | chunkSize | 1 MB | 每块传输大小 |
 | socketBuffer | 4 MB | Socket 缓冲区 |
 | heartbeatSec | 5 | 心跳间隔（秒） |
-| peerTimeoutSec | 20 | 节点超时（秒） |
+| peerTimeoutSec | 15 | 节点超时（秒，按 1 秒节拍检查；约 3 个心跳周期） |
 
 可在 `go/internal/lan/config.go` 中修改核心默认参数。
 
 ## 协议设计
 
 - **发现端口**：UDP 41231（广播 ANNOUNCE / 应答 ANSWER / WHO→HERE 单播探测 / 心跳 / 超时；固定不随 HTTP/TCP 顺延）
+- **上线 / 下线**：正常退出（Ctrl+C、kill、关闭终端窗口 SIGHUP）会对端即时收到 EXIT；异常断线由 15 秒心跳超时判定。两种情况朋友都**保留在列表里变灰显示「离线」**，聊天记录仍可查看，但不能发送消息和文件；重新上线后自动恢复
 - **服务端口**：TCP 41232（消息通道 + 文件流通道，首字节区分通道）
 - **文件传输**：发送端将文件切分为 N 段（默认 4 段），每段一条 TCP 连接并行传输
 - **图片消息**：类型号 8（Go 版扩展），走消息通道单帧 `[u16 type|u16 nameLen|name|u16 fileNameLen|fileName|u32 imgLen|imgBytes]`，上限 10MB；旧 C++ 版无此类型，收到时会忽略（不会崩溃）

@@ -130,6 +130,9 @@ func (d *Discovery) run() {
 	}
 	var lastAnnounce time.Time
 	var lastReap = time.Now()
+	// 超时清理按固定 1 秒节拍检查：原来检查间隔 = PeerTimeoutSec，
+	// 最坏要等 2 倍超时时长才判离线（关掉窗口后对端四十几秒才变灰）
+	reapTick := time.Second
 	buf := make([]byte, 2048)
 
 	for d.running.Load() {
@@ -143,7 +146,7 @@ func (d *Discovery) run() {
 			lastAnnounce = now
 		}
 		// 超时清理
-		if now.Sub(lastReap) >= reap {
+		if now.Sub(lastReap) >= reapTick {
 			dead := d.reg.ReapOffline(reap.Milliseconds())
 			for _, k := range dead {
 				if p, ok := d.reg.Get(k); ok {
@@ -204,7 +207,9 @@ func (d *Discovery) run() {
 			// 有人探测，回 HERE（单播到对方的发现端口；广播被 AP 隔离时靠这条兜底）
 			d.sendPacket(DiscHere, srcIP(src), d.cfg.DiscPort)
 		case DiscExit:
-			d.reg.Remove(key)
+			// 对方主动下线：标记离线而不是从注册表删除——保留条目让前端显示灰色「离线」，
+			// 聊天记录（按 peerKey 存本地库）仍然能点开查看，只是不能再发消息
+			d.reg.MarkOffline(key)
 			d.ev.Push(Event{Type: EvPeerLeave, PeerID: key, PeerName: p.Name, PeerIP: p.IP})
 		}
 	}

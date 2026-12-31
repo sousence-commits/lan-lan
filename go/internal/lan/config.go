@@ -8,7 +8,7 @@ type Config struct {
 	ChunkSize      int     // 每次读写块（默认 1MB）
 	SocketBuffer   int     // socket 收/发缓冲（默认 4MB）
 	HeartbeatSec   int     // 心跳（announce）间隔秒（默认 5）
-	PeerTimeoutSec int     // 超过此时长未心跳 => 判离线（默认 20）
+	PeerTimeoutSec int     // 超过此时长未心跳 => 判离线（默认 15，约为 3 个心跳周期）
 	ReceiveDir     string  // 文件接收目录（空 => 系统下载目录）
 	DisplayName    string  // 覆盖显示名（空 => 计算机名）
 	AutoAccept     bool    // 自动接收文件（无需确认）
@@ -29,6 +29,6 @@ func DefaultConfig() Config {
 		ChunkSize:       1024 * 1024,
 		SocketBuffer:    4 * 1024 * 1024,
 		HeartbeatSec:    5,
-		PeerTimeoutSec:  20,
+		PeerTimeoutSec:  15,
 	}
 }

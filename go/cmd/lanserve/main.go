@@ -228,7 +228,11 @@ func broadcasterLoop() {
 	for app.running {
 		events := make([]lan.Event, 0, 64)
 		n := app.node.Events().Poll(&events)
+		peerChanged := false
 		for _, e := range events {
+			if e.Type == lan.EvPeerJoin || e.Type == lan.EvPeerLeave {
+				peerChanged = true
+			}
 			// 图片消息：存 SQLite（dir=in）并广播 imgId 引用（BLOB 不进 SSE JSON）
 			if e.Type == lan.EvImageIn {
 				imgID := int64(0)
@@ -285,6 +289,11 @@ func broadcasterLoop() {
 				})
 			}
 			app.hub.Broadcast(eventToJSON(e))
+		}
+		// 上下线事件后立即推一次完整快照，前端列表立刻变灰/恢复在线（不等 2 秒周期兜底）
+		if peerChanged {
+			app.hub.Broadcast(snapshotMsg())
+			lastSnap = time.Now()
 		}
 		// 周期性朋友列表快照（兜底，防漏）
 		if time.Since(lastSnap) > 2*time.Second {
@@ -845,9 +854,11 @@ func main() {
 	}())
 	os.Stdout.Sync()
 
-	// 等待退出信号（Ctrl+C / kill）
+	// 等待退出信号：Ctrl+C（INT）、kill（TERM）、关闭终端窗口（HUP）
+	// HUP 必须接住：之前没处理，关掉 Mac 终端窗口时进程被直接杀死，
+	// 来不及广播 EXIT，对端要等心跳超时（几十秒）才察觉我下线
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	<-sigCh
 
 	// 优雅退出
