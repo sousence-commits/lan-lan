@@ -116,6 +116,22 @@ func (rs *RecvSession) close() {
 	}
 }
 
+// isClosed 会话是否已关闭（取消/完成）
+func (rs *RecvSession) isClosed() bool {
+	rs.closeMu.Lock()
+	defer rs.closeMu.Unlock()
+	return rs.closed
+}
+
+// closeAndRemove 关闭句柄并删除预分配文件（取消场景：半截文件无用；
+// Windows 下必须先关句柄才能删除，故先 close 再 Remove）
+func (rs *RecvSession) closeAndRemove() {
+	rs.close()
+	if rs.ReceivePath != "" {
+		_ = os.Remove(rs.ReceivePath)
+	}
+}
+
 // ---------- 管理器 ----------
 
 type TransferManager struct {
@@ -394,7 +410,7 @@ func (m *TransferManager) CancelFile(fileID uint32) {
 		return
 	}
 	if isRecv {
-		rs.close()
+		rs.closeAndRemove() // 删除预分配的半截文件
 		m.sessMu.Lock()
 		delete(m.recvs, fileID)
 		m.sessMu.Unlock()
@@ -460,9 +476,16 @@ func (m *TransferManager) HandleStreamChunk(fileID uint32, offset uint64, data [
 		return // 会话不存在（未接受或已结束），丢弃该分块
 	}
 	rs.ioMu.Lock()
+	if rs.isClosed() { // 已取消/已结束：丢弃在途分块，不报错
+		rs.ioMu.Unlock()
+		return
+	}
 	_, werr := rs.f.WriteAt(data, int64(offset))
 	rs.ioMu.Unlock()
 	if werr != nil {
+		if rs.isClosed() { // 关闭与写入竞态（对端取消）：按取消处理，不误报失败
+			return
+		}
 		m.ev.Push(Event{Type: EvTransferFail, FileID: fileID, FileName: rs.FileName,
 			PeerID: rs.Peer.Key, PeerName: rs.Peer.Name, Reason: "写入失败"})
 		return
@@ -489,7 +512,7 @@ func (m *TransferManager) HandleStreamChunk(fileID uint32, offset uint64, data [
 	}
 }
 
-// CancelRecv 取消接收（关闭句柄 + 通知对端停止发送 + 记录「已取消」供前端/历史）
+// CancelRecv 取消接收（关闭句柄并删除预分配文件 + 通知对端停止发送 + 记录「已取消」供前端/历史）
 func (m *TransferManager) CancelRecv(fileID uint32) {
 	m.sessMu.Lock()
 	rs, ok := m.recvs[fileID]
@@ -497,7 +520,7 @@ func (m *TransferManager) CancelRecv(fileID uint32) {
 	if !ok {
 		return
 	}
-	rs.close()
+	rs.closeAndRemove()
 	payload := buildControlPayload(MsgFileCancel, func() []byte {
 		w := NewWriter()
 		w.U32(fileID)

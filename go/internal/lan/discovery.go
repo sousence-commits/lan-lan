@@ -154,12 +154,16 @@ func (d *Discovery) run() {
 			}
 			continue // 超时或瞬时错误，继续循环检查定时
 		}
-		// 忽略自己发出的包
-		if src != nil && src.IP.String() == d.self.PreferredIP {
+		// 忽略自己发出的包（多网卡/虚拟网卡机器：回环包的源 IP 未必是 PreferredIP，须比对全部本机 IP）
+		if src != nil && d.isSelfIP(src.IP.String()) {
 			continue
 		}
 		p, ok := DecodeDisc(buf[:n])
 		if !ok {
+			continue
+		}
+		// 防呆：自己 IP + 自己服务端口 + 自己名字 => 是本实例的广播被环回，不注册
+		if d.isSelfIP(p.IP) && p.Port == d.cfg.ServicePort && p.Name == d.displayName() {
 			continue
 		}
 		key := p.IP + ":" + strconv.Itoa(int(p.Port))
@@ -190,6 +194,23 @@ func (d *Discovery) run() {
 			d.ev.Push(Event{Type: EvPeerLeave, PeerID: key, PeerName: p.Name, PeerIP: p.IP})
 		}
 	}
+}
+
+// isSelfIP ip 是否属于本机（含所有网卡，不只 PreferredIP——多网卡/虚拟网卡机器
+// 上自己的广播可能以另一块网卡的 IP 作为源地址回来，只比对 PreferredIP 会把自己注册成朋友）
+func (d *Discovery) isSelfIP(ip string) bool {
+	if ip == "" {
+		return false
+	}
+	if ip == d.self.PreferredIP {
+		return true
+	}
+	for _, s := range d.self.IPs {
+		if s == ip {
+			return true
+		}
+	}
+	return false
 }
 
 func srcIP(a *net.UDPAddr) string {

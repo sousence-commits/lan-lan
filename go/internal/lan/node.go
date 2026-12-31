@@ -236,8 +236,15 @@ func (n *Node) handleMsgConn(conn net.Conn, peerIP string, peerPort uint16) {
 			if ok {
 				// 对端取消：清掉待确认 offer（别再等用户确认），并取消本端会话
 				n.pendMu.Lock()
+				po, had := n.pending[fileID]
 				delete(n.pending, fileID)
 				n.pendMu.Unlock()
+				if had {
+					// 尚未确认就被取消：通知前端自动关闭确认对话框（否则对话框一直挂着）
+					n.ev.Push(Event{Type: EvFileOfferCancel, FileID: fileID, FileName: po.FileName,
+						FileSize: po.Size, PeerID: po.Peer.Key, PeerName: po.Peer.Name, PeerIP: po.Peer.IP,
+						Reason: "对端已取消"})
+				}
 				n.ftm.CancelFile(fileID)
 			}
 		case MsgImage:
@@ -305,7 +312,35 @@ func (n *Node) handleFileStream(conn net.Conn, peerIP string, peerPort uint16) {
 
 // ---------- 对外 API ----------
 
-func (n *Node) Peers() []Peer      { return n.reg.Snapshot() }
+// isSelfPeer 该 peer 是否其实是本机自己（本机 IP + 本机服务端口）。
+// 多网卡机器上发现协议可能把自己的广播误注册为朋友，此处兜底过滤。
+func (n *Node) isSelfPeer(p Peer) bool {
+	if p.Port != n.cfg.ServicePort {
+		return false
+	}
+	if p.IP == n.self.PreferredIP {
+		return true
+	}
+	for _, s := range n.self.IPs {
+		if s == p.IP {
+			return true
+		}
+	}
+	return false
+}
+
+// Peers 朋友列表快照（排除本机自己）
+func (n *Node) Peers() []Peer {
+	all := n.reg.Snapshot()
+	out := make([]Peer, 0, len(all))
+	for _, p := range all {
+		if n.isSelfPeer(p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
 func (n *Node) Self() LocalInfo    { return n.self }
 func (n *Node) Config() Config     { return n.cfg }
 func (n *Node) Events() *EventQueue { return n.ev }
@@ -335,17 +370,21 @@ func (n *Node) CancelSendFile(fileID uint32) { n.ftm.CancelSend(fileID) }
 // CancelRecvFile 取消本机接收的文件（通知对端停止发送）
 func (n *Node) CancelRecvFile(fileID uint32) { n.ftm.CancelRecv(fileID) }
 
-// AcceptFile 确认接收文件 offer；destDir 为接收端选择的保存目录（空 => 默认）
-func (n *Node) AcceptFile(fileID uint32, destDir string) {
+// AcceptFile 确认接收文件 offer；destDir 为接收端选择的保存目录（空 => 默认）。
+// 返回 (offer详情, 是否成功)：offer 已被对端取消或已处理时返回 false，
+// HTTP 层据此回错，避免前端创建假的 0% 传输条目。
+func (n *Node) AcceptFile(fileID uint32, destDir string) (PendingOffer, bool) {
 	n.pendMu.Lock()
 	po, had := n.pending[fileID]
 	if had {
 		delete(n.pending, fileID)
 	}
 	n.pendMu.Unlock()
-	if had {
-		n.ftm.AcceptOffer(po.Peer, fileID, po.FileName, po.Size, po.Streams, destDir)
+	if !had {
+		return PendingOffer{}, false
 	}
+	n.ftm.AcceptOffer(po.Peer, fileID, po.FileName, po.Size, po.Streams, destDir)
+	return po, true
 }
 
 // RejectFile 拒绝文件 offer

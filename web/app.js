@@ -172,7 +172,7 @@ function buildMsgRow(m, inName, selfName){
       const tx=document.createElement('span');
       tx.className='mp-text '+m.status;
       if(m.status==='done'){ tx.textContent='✓ '+(m.dir==='in'?'已接收':'已发送')+' '+fmtSize(m.size||0); }
-      else if(m.status==='cancel'){ tx.textContent='已取消'; }
+      else if(m.status==='cancel'){ tx.textContent=(m.reason && m.reason.indexOf('对端')>=0)? '对方已取消' : '已取消'; }
       else{ tx.textContent='✗ '+(m.reason||'失败'); }
       st.appendChild(tx);
       bubble.appendChild(st);
@@ -235,7 +235,8 @@ function buildUploadPanel(key, u){
 function progressText(t){
   const pct=t.total? Math.min(100, Math.round(t.transferred/t.total*100)) : 0;
   if(t.status==='done') return '✓ 完成 '+fmtSize(t.total);
-  if(t.status==='cancel') return '已取消';
+  // 取消：对端取消显示「对方已取消」，本机取消显示「已取消」
+  if(t.status==='cancel') return (t.reason && t.reason.indexOf('对端')>=0) ? '对方已取消' : '已取消';
   if(t.status==='fail') return '✗ '+(t.reason||'失败');
   return pct+'% · '+fmtSize(t.transferred)+' / '+fmtSize(t.total);
 }
@@ -352,9 +353,20 @@ function handleEvent(e){
       break;
     }
     case 'cancel': {
-      // 传输被取消（本机取消 / 对端取消）：气泡显示「已取消」；本机点取消时已 toast，此处不再重复
+      // 传输被取消（本机取消 / 对端取消）：气泡显示「已取消」/「对方已取消」；本机点取消时已 toast，此处不再重复
       const t=transfers[e.fileId];
       if(t){ t.status='cancel'; t.reason=e.reason||'已取消'; updateTransferUI(e.fileId); }
+      break;
+    }
+    case 'offer-cancel': {
+      // 对端取消了文件请求（本端还没确认）：自动关闭确认对话框、移出队列，不再等用户操作
+      const fid=e.fileId;
+      delete offers[fid];
+      const i=offerQueue.indexOf(fid); if(i>=0) offerQueue.splice(i,1);
+      if(offerShown && String($('offerOverlay').dataset.fileId)===String(fid)){
+        $('offerOverlay').hidden=true; offerShown=false; showNextOffer();
+      }
+      toast('对方已取消文件请求：'+(e.name||''), true);
       break;
     }
     case 'peerjoin': renderPeers(); break;
@@ -635,11 +647,16 @@ function resolveOffer(accept){
   const dest=$('offerDest').value;
   let url=accept? '/api/accept-file?fileId='+fileId : '/api/reject-file?fileId='+fileId;
   if(accept && dest) url+='&dest='+encodeURIComponent(dest);
-  fetch(url,{method:'POST'}).then(r=>r.json()).then(()=>{
+  fetch(url,{method:'POST'}).then(r=>r.json()).then(d=>{
     if(accept){
-      transfers[fileId]={name:o.name, transferred:0, total:o.size, dir:'in', status:'receiving'};
-      addMessage(o.peerKey,'in','file','',o.peerName,o.size,fileId,'','',0);
-      toast(dest? '已接收，保存到：'+dest : '已接收，保存到默认目录');
+      if(d && d.ok){
+        transfers[fileId]={name:o.name, transferred:0, total:o.size, dir:'in', status:'receiving'};
+        addMessage(o.peerKey,'in','file','',o.peerName,o.size,fileId,'','',0);
+        toast(dest? '已接收，保存到：'+dest : '已接收，保存到默认目录');
+      }else{
+        // offer 已失效（对端先取消了）：不创建假的 0% 传输条目，明确提示
+        toast('对方已取消该文件传输', true);
+      }
     }
     delete offers[fileId];
     ov.hidden=true; offerShown=false;

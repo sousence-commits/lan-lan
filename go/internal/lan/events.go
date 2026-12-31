@@ -21,6 +21,7 @@ const (
 	EvLog                    // 普通日志
 	EvImageIn                // 收到图片消息（Go 版扩展，仅内部使用：Img 走 SQLite 存储，不进 SSE 事件 JSON）
 	EvTransferCancel         // 传输被取消（Go 版扩展：发送端取消 / 对端取消，前端显示「已取消」）
+	EvFileOfferCancel        // 文件请求被对端取消（Go 版扩展：本端尚未确认时收到取消，前端自动关闭确认对话框）
 )
 
 // Event 事件负载（字段与 C++ Event 一致，另加 PeerKey 便于历史持久化）

@@ -137,6 +137,8 @@ func eventType(t lan.EvType) string {
 		return "fail"
 	case lan.EvTransferCancel:
 		return "cancel"
+	case lan.EvFileOfferCancel:
+		return "offer-cancel"
 	default:
 		return "log"
 	}
@@ -501,13 +503,14 @@ func (a *App) handleAcceptFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "缺 fileId")
 		return
 	}
-	po, ok := app.node.GetPendingOffer(uint32(fileID))
+	dest := r.URL.Query().Get("dest") // 接收端选择的保存目录（可选）
+	// AcceptFile 原子地检查+消费 pending offer：若 offer 已被对端取消（MsgFileCancel 先到达），
+	// 返回 false => 回 404，前端据此提示「对方已取消」，不会创建假的 0% 传输条目
+	po, ok := app.node.AcceptFile(uint32(fileID), dest)
 	if !ok {
-		writeErr(w, 404, "offer 不存在或已处理")
+		writeErr(w, 404, "offer 不存在、已被取消或已处理")
 		return
 	}
-	dest := r.URL.Query().Get("dest") // 接收端选择的保存目录（可选）
-	app.node.AcceptFile(uint32(fileID), dest)
 	// 记录方向（接收），供聊天记录持久化
 	a.metaMu.Lock()
 	a.meta[uint32(fileID)] = fileMeta{dir: "in", peerKey: po.Peer.Key, peerName: po.Peer.Name, name: po.FileName, size: po.Size}
