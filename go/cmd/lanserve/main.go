@@ -206,6 +206,7 @@ func stateJSON() string {
 		ps = append(ps, map[string]any{
 			"key": p.Key, "name": p.Name, "ip": p.IP,
 			"port": p.Port, "os": p.OS, "online": p.Online,
+			"mac":  p.MAC,
 		})
 	}
 	m["peers"] = ps

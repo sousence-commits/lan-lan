@@ -91,6 +91,7 @@ function renderPeers(){
     const nm=document.createElement('div'); nm.className='pname'; nm.textContent=p.name;
     const ip=document.createElement('div'); ip.className='pip'; ip.textContent=p.ip+(p.online?'':' · 离线');
     info.appendChild(nm); info.appendChild(ip);
+    if(p.mac){ const mac=document.createElement('div'); mac.className='pmac'; mac.textContent='MAC '+p.mac; info.appendChild(mac); } // MAC 识别同一台机器（IP 会变、名称可能重复）
     el.appendChild(av); el.appendChild(info);
     if((unread[k]||0)>0){ const b=document.createElement('span'); b.className='badge'; b.textContent=unread[k]; el.appendChild(b); }
     el.addEventListener('click',()=>selectPeer(k));

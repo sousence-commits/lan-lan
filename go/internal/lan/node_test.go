@@ -472,40 +472,134 @@ func TestCancelMidTransfer(t *testing.T) {
 }
 
 // TestSelfPeerFilter 验证朋友列表排除自己：
-// 多网卡机器上自己的广播可能以另一块网卡的 IP 环回，只比对 PreferredIP 会把自己注册成朋友。
+// 主判据按 MAC（对端声称的 MAC 属于本机全部网卡 + 同服务端口 => 自己实例），
+// 不依赖 IP（IP 会变、名称可能重复）；对端无 MAC（旧版）时回退按本机 IP 识别。
 func TestSelfPeerFilter(t *testing.T) {
-	// Discovery.isSelfIP：比对全部本机 IP，不只 PreferredIP
-	d := &Discovery{self: LocalInfo{IPs: []string{"192.168.1.5", "192.168.1.6", "172.16.0.1"}, PreferredIP: "192.168.1.5"}}
-	if !d.isSelfIP("192.168.1.5") {
-		t.Fatal("PreferredIP 应识别为自己")
+	// Discovery.isSelfMAC：比对全部本机网卡 MAC（不只首选）
+	d := &Discovery{self: LocalInfo{MACs: []string{"aa:11:22:33:44:55", "bb:11:22:33:44:55"}}}
+	if !d.isSelfMAC("aa:11:22:33:44:55") {
+		t.Fatal("本机网卡 MAC 应识别为自己")
 	}
-	if !d.isSelfIP("192.168.1.6") {
-		t.Fatal("本机非首选网卡 IP 应识别为自己（环回广播场景）")
+	if !d.isSelfMAC("bb:11:22:33:44:55") {
+		t.Fatal("本机另一网卡 MAC 应识别为自己（环回广播场景）")
 	}
-	if d.isSelfIP("192.168.2.7") {
-		t.Fatal("其它机器 IP 不应识别为自己")
+	if !d.isSelfMAC("AA:11:22:33:44:55") {
+		t.Fatal("MAC 应大小写不敏感")
 	}
-	if d.isSelfIP("") {
-		t.Fatal("空 IP 不应识别为自己")
+	if d.isSelfMAC("cc:11:22:33:44:55") {
+		t.Fatal("其它机器 MAC 不应识别为自己")
+	}
+	if d.isSelfMAC("") {
+		t.Fatal("空 MAC 不应识别为自己")
 	}
 
-	// Node.isSelfPeer：本机 IP + 本机服务端口 = 自己实例（兜底过滤误注册）
-	// 多网卡机器：本机有 192.168.1.5（首选）与 192.168.1.6 两块网卡
-	n := &Node{cfg: Config{ServicePort: 6518}, self: LocalInfo{IPs: []string{"192.168.1.5", "192.168.1.6"}, PreferredIP: "192.168.1.5"}}
-	selfPeer := Peer{Key: "192.168.1.5:6518", Name: "me", IP: "192.168.1.5", Port: 6518}
-	otherNic := Peer{Key: "192.168.1.6:6518", Name: "me", IP: "192.168.1.6", Port: 6518} // 本机另一网卡 + 同服务端口
-	otherPort := Peer{Key: "192.168.1.5:7000", Name: "local2", IP: "192.168.1.5", Port: 7000} // 本机另一实例（端口自动避让）
-	remote := Peer{Key: "192.168.2.7:6518", Name: "remote", IP: "192.168.2.7", Port: 6518}
+	// Discovery.isSelfIP：兜底判据（本机取不到 MAC 时按全部本机 IP 识别自己）
+	d2 := &Discovery{self: LocalInfo{IPs: []string{"192.168.1.5", "192.168.1.6", "172.16.0.1"}, PreferredIP: "192.168.1.5"}}
+	if !d2.isSelfIP("192.168.1.6") {
+		t.Fatal("本机非首选网卡 IP 应识别为自己（兜底）")
+	}
+	if d2.isSelfIP("192.168.2.7") {
+		t.Fatal("其它机器 IP 不应识别为自己")
+	}
+
+	// Node.isSelfPeer：按 MAC 识别自己（主判据）
+	// 本机有 aa:11:...（首选网卡）与 bb:11:... 两块网卡，服务端口 6518
+	n := &Node{cfg: Config{ServicePort: 6518}, self: LocalInfo{
+		MACs: []string{"aa:11:22:33:44:55", "bb:11:22:33:44:55"},
+		IPs:  []string{"192.168.1.5", "192.168.1.6"}, PreferredIP: "192.168.1.5",
+	}}
+	selfPeer := Peer{Key: "192.168.1.5:6518", Name: "me", IP: "192.168.1.5", Port: 6518, MAC: "aa:11:22:33:44:55"}
+	otherNic := Peer{Key: "192.168.1.6:6518", Name: "me", IP: "192.168.1.6", Port: 6518, MAC: "bb:11:22:33:44:55"} // 本机另一网卡 MAC + 同服务端口
+	sameMacOtherPort := Peer{Key: "192.168.1.5:7000", Name: "local2", IP: "192.168.1.5", Port: 7000, MAC: "aa:11:22:33:44:55"} // 同机多开（端口自动避让）
+	remote := Peer{Key: "192.168.2.7:6518", Name: "remote", IP: "192.168.2.7", Port: 6518, MAC: "cc:11:22:33:44:55"}
 	if !n.isSelfPeer(selfPeer) {
-		t.Fatal("自己实例应被识别")
+		t.Fatal("自己实例应被识别（MAC 匹配 + 同服务端口）")
 	}
 	if !n.isSelfPeer(otherNic) {
-		t.Fatal("本机其它网卡 IP + 同服务端口应识别为自己（环回注册场景）")
+		t.Fatal("本机另一网卡 MAC + 同服务端口应识别为自己（环回注册场景）")
 	}
-	if n.isSelfPeer(otherPort) {
+	if n.isSelfPeer(sameMacOtherPort) {
 		t.Fatal("同机不同端口的另一实例不应被过滤")
 	}
 	if n.isSelfPeer(remote) {
 		t.Fatal("远程朋友不应被过滤")
+	}
+	// 兜底：对端无 MAC（旧版节点）时按本机 IP 识别自己
+	noMacSelf := Peer{Key: "192.168.1.6:6518", Name: "me", IP: "192.168.1.6", Port: 6518}
+	if !n.isSelfPeer(noMacSelf) {
+		t.Fatal("无 MAC 的旧版对端应按本机 IP 兜底识别（环回注册场景）")
+	}
+	noMacOther := Peer{Key: "192.168.2.7:6518", Name: "remote", IP: "192.168.2.7", Port: 6518}
+	if n.isSelfPeer(noMacOther) {
+		t.Fatal("无 MAC 的远程朋友不应被兜底过滤")
+	}
+}
+
+// TestDiscMACCompat 验证发现包 MAC 字段：
+// 新版包带 MAC 往返一致；旧版包（无 MAC 尾字段）新版仍能解码（MAC 为空）——保持字节级兼容。
+func TestDiscMACCompat(t *testing.T) {
+	// 新版包带 MAC：编码后解码应一致
+	p := DiscPacket{Cmd: DiscAnnounce, Name: "pcA", Host: "pcA", IP: "192.168.1.10", Port: 6518, OS: 0, Seq: 7, MAC: "aa:bb:cc:dd:ee:ff"}
+	b := EncodeDisc(p)
+	got, ok := DecodeDisc(b)
+	if !ok {
+		t.Fatal("带 MAC 的包解码失败")
+	}
+	if got.MAC != p.MAC {
+		t.Fatalf("MAC 往返不符: got %q", got.MAC)
+	}
+	if got.Name != p.Name || got.IP != p.IP || got.Port != p.Port || got.Seq != p.Seq {
+		t.Fatal("其它字段往返不符")
+	}
+	// 旧版包（无 MAC 尾字段）：新版应能解码、MAC 为空
+	old := EncodeDisc(DiscPacket{Cmd: DiscWho, Name: "pcB", Host: "pcB", IP: "192.168.1.11", Port: 6518, OS: 1, Seq: 3})
+	got2, ok := DecodeDisc(old)
+	if !ok {
+		t.Fatal("旧版包（无 MAC）解码失败")
+	}
+	if got2.MAC != "" {
+		t.Fatalf("旧版包 MAC 应为空: got %q", got2.MAC)
+	}
+	if got2.Name != "pcB" || got2.IP != "192.168.1.11" {
+		t.Fatal("旧版包其它字段不符")
+	}
+	// 多余尾部字节：应容错忽略，不影响解码（MAC 字段本身正常读出）
+	tail := append(EncodeDisc(DiscPacket{Cmd: DiscAnnounce, Name: "pcC", Host: "pcC", IP: "192.168.1.12", Port: 6518, OS: 0, Seq: 1, MAC: "aa:bb:cc:dd:ee:ff"}), 0x00)
+	got3, ok := DecodeDisc(tail)
+	if !ok {
+		t.Fatal("带多余尾部的包解码失败")
+	}
+	if got3.MAC != "aa:bb:cc:dd:ee:ff" || got3.Name != "pcC" || got3.IP != "192.168.1.12" {
+		t.Fatalf("多余尾部不应影响解码: MAC=%q Name=%q IP=%q", got3.MAC, got3.Name, got3.IP)
+	}
+}
+
+// TestMACMerge 验证 PeerRegistry 按 MAC 合并：
+// 同一台机器换 IP（DHCP）后 key 变化但 MAC 不变——合并为一条，不出现重复条目。
+func TestMACMerge(t *testing.T) {
+	r := NewPeerRegistry()
+	// 首次加入：192.168.1.10:6518，MAC aa:...
+	r.Upsert(Peer{Key: "192.168.1.10:6518", Name: "pcA", IP: "192.168.1.10", Port: 6518, MAC: "aa:bb:cc:dd:ee:ff"})
+	// 同一台机器换 IP：192.168.1.20:6518，MAC 相同 → 旧条目合并移除，只剩一条
+	r.Upsert(Peer{Key: "192.168.1.20:6518", Name: "pcA", IP: "192.168.1.20", Port: 6518, MAC: "aa:bb:cc:dd:ee:ff"})
+	if r.Count() != 1 {
+		t.Fatalf("同 MAC 换 IP 应合并为一条: got %d", r.Count())
+	}
+	if _, ok := r.Get("192.168.1.10:6518"); ok {
+		t.Fatal("旧 IP 条目应被移除")
+	}
+	if p, ok := r.Get("192.168.1.20:6518"); !ok || p.IP != "192.168.1.20" {
+		t.Fatal("应保留最新 IP 条目")
+	}
+	// MAC 为空（旧版节点）不参与合并：不同 key 应各自保留
+	r.Upsert(Peer{Key: "192.168.1.30:6518", Name: "pcOld", IP: "192.168.1.30", Port: 6518})
+	r.Upsert(Peer{Key: "192.168.1.31:6518", Name: "pcOld", IP: "192.168.1.31", Port: 6518})
+	if r.Count() != 3 {
+		t.Fatalf("无 MAC 节点不应合并: got %d", r.Count())
+	}
+	// 不同 MAC 不合并
+	r.Upsert(Peer{Key: "192.168.1.40:6518", Name: "pcD", IP: "192.168.1.40", Port: 6518, MAC: "cc:cc:cc:cc:cc:cc"})
+	if r.Count() != 4 {
+		t.Fatalf("不同 MAC 不应合并: got %d", r.Count())
 	}
 }

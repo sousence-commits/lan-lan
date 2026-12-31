@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -312,9 +313,18 @@ func (n *Node) handleFileStream(conn net.Conn, peerIP string, peerPort uint16) {
 
 // ---------- 对外 API ----------
 
-// isSelfPeer 该 peer 是否其实是本机自己（本机 IP + 本机服务端口）。
-// 多网卡机器上发现协议可能把自己的广播误注册为朋友，此处兜底过滤。
+// isSelfPeer 该 peer 是否其实是本机自己。
+// 按 MAC 识别（主判据）：对端声称的 MAC 属于本机全部网卡 + 本机服务端口 => 自己实例。
+// 不用 IP 匹配（IP 会变、名称可能重复）；对端无 MAC（旧版）时回退按本机 IP 识别。
+// 同机多开不同端口（端口自动避让）是另一实例，不过滤。
 func (n *Node) isSelfPeer(p Peer) bool {
+	if p.MAC != "" {
+		if p.Port != n.cfg.ServicePort {
+			return false // 同机多开（不同端口）是另一实例，保留
+		}
+		return n.isSelfMAC(p.MAC)
+	}
+	// 兜底：对端无 MAC（旧版）时按本机 IP + 服务端口识别
 	if p.Port != n.cfg.ServicePort {
 		return false
 	}
@@ -323,6 +333,20 @@ func (n *Node) isSelfPeer(p Peer) bool {
 	}
 	for _, s := range n.self.IPs {
 		if s == p.IP {
+			return true
+		}
+	}
+	return false
+}
+
+// isSelfMAC mac 是否属于本机（含所有网卡）
+func (n *Node) isSelfMAC(mac string) bool {
+	if mac == "" {
+		return false
+	}
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	for _, m := range n.self.MACs {
+		if strings.ToLower(m) == mac {
 			return true
 		}
 	}

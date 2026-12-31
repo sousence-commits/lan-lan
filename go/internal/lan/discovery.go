@@ -7,6 +7,7 @@ package lan
 import (
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,7 +45,16 @@ func (d *Discovery) buildOwn(cmd uint8) DiscPacket {
 		Port: d.cfg.ServicePort,
 		OS:   uint8(PlatformID()),
 		Seq:  d.seq.Add(1) - 1,
+		MAC:  primaryMAC(d.self),
 	}
+}
+
+// primaryMAC 本机首选网卡 MAC（供发现包携带，识别同一台机器用；无 MAC 时为空）
+func primaryMAC(self LocalInfo) string {
+	if len(self.MACs) == 0 {
+		return ""
+	}
+	return self.MACs[0]
 }
 
 // sendPacket 发一个发现包到 dstIp:dstPort
@@ -154,15 +164,17 @@ func (d *Discovery) run() {
 			}
 			continue // 超时或瞬时错误，继续循环检查定时
 		}
-		// 忽略自己发出的包（多网卡/虚拟网卡机器：回环包的源 IP 未必是 PreferredIP，须比对全部本机 IP）
-		if src != nil && d.isSelfIP(src.IP.String()) {
-			continue
-		}
 		p, ok := DecodeDisc(buf[:n])
 		if !ok {
 			continue
 		}
-		// 防呆：自己 IP + 自己服务端口 + 自己名字 => 是本实例的广播被环回，不注册
+		// 防呆：对端声称的 MAC 属于本机全部网卡 + 同服务端口 => 是本实例的广播被环回
+		//（多网卡/虚拟网卡机器上广播可能以另一块网卡的 IP 作为源地址回来）。
+		// 按 MAC 识别自己，不依赖 IP（IP 会变、名称可能重复），不注册为朋友
+		if p.MAC != "" && d.isSelfMAC(p.MAC) && p.Port == d.cfg.ServicePort {
+			continue
+		}
+		// 兜底：本机取不到 MAC（或对端旧版无 MAC）时，按本机 IP + 服务端口识别自己
 		if d.isSelfIP(p.IP) && p.Port == d.cfg.ServicePort && p.Name == d.displayName() {
 			continue
 		}
@@ -177,6 +189,7 @@ func (d *Discovery) run() {
 				Key: key, Name: p.Name, Host: p.Host,
 				IP: orDefault(p.IP, srcIP(src)),
 				Port: p.Port, OS: p.OS, Online: true,
+				MAC: p.MAC,
 			}
 			d.reg.Upsert(np)
 			if isNew || wasOffline {
@@ -196,8 +209,23 @@ func (d *Discovery) run() {
 	}
 }
 
-// isSelfIP ip 是否属于本机（含所有网卡，不只 PreferredIP——多网卡/虚拟网卡机器
-// 上自己的广播可能以另一块网卡的 IP 作为源地址回来，只比对 PreferredIP 会把自己注册成朋友）
+// isSelfMAC mac 是否属于本机（含所有网卡，不只 PreferredIP——多网卡/虚拟网卡机器
+// 上自己的广播可能以另一块网卡的 IP 作为源地址回来，只比对 PreferredIP 会把自己注册成朋友）。
+// 这是识别自己的主判据：MAC 不随 IP 变化、也不与别人重复（相对名称而言）
+func (d *Discovery) isSelfMAC(mac string) bool {
+	if mac == "" {
+		return false
+	}
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	for _, m := range d.self.MACs {
+		if strings.ToLower(m) == mac {
+			return true
+		}
+	}
+	return false
+}
+
+// isSelfIP ip 是否属于本机（兜底判据：本机取不到 MAC 时按全部本机 IP 识别自己）
 func (d *Discovery) isSelfIP(ip string) bool {
 	if ip == "" {
 		return false

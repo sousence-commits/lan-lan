@@ -158,6 +158,7 @@ type DiscPacket struct {
 	Port uint16 // TCP 服务端口
 	OS   uint8  // 0=win 1=mac 2=linux
 	Seq  uint32 // 序列号
+	MAC  string // 可选：本机网卡 MAC（小写冒号分隔）。追加在包尾——旧版忽略尾部、新版容错缺字段，保持字节级兼容
 }
 
 func EncodeDisc(p DiscPacket) []byte {
@@ -173,6 +174,11 @@ func EncodeDisc(p DiscPacket) []byte {
 	w.U16(p.Port)
 	w.U8(p.OS)
 	w.U32(p.Seq)
+	// MAC 可选字段（追加在包尾，保持与旧版字节级兼容：旧版解码到此结束、忽略尾部多余字节）
+	if p.MAC != "" {
+		w.U8(byte(len(p.MAC)))
+		w.Raw(p.MAC)
+	}
 	return w.Bytes()
 }
 
@@ -216,9 +222,18 @@ func DecodeDisc(b []byte) (DiscPacket, bool) {
 	if !ok {
 		return DiscPacket{}, false
 	}
+	// MAC 可选（旧版包无此字段：剩余字节为 0，跳过；新版包带 MAC 则读取）
+	mac := ""
+	if r.Remaining() >= 1 {
+		if ml, ok := r.U8(); ok && ml > 0 && ml <= 32 && r.Remaining() >= int(ml) {
+			if b, ok := r.ReadN(int(ml)); ok {
+				mac = string(b)
+			}
+		}
+	}
 	return DiscPacket{
 		Cmd: cmd, Name: name, Host: host,
-		IP: string(ipBytes), Port: port, OS: osId, Seq: seq,
+		IP: string(ipBytes), Port: port, OS: osId, Seq: seq, MAC: mac,
 	}, ok1 && ok2
 }
 

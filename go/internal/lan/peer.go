@@ -16,6 +16,7 @@ type Peer struct {
 	OS       uint8  // 0=win 1=mac 2=linux
 	LastSeen int64  // 毫秒时间戳
 	Online   bool
+	MAC      string // 网卡 MAC（小写冒号分隔，可空）——识别同一台机器（IP 会变、名称可能重复）
 }
 
 func nowMs() int64 { return time.Now().UnixMilli() }
@@ -34,6 +35,17 @@ func NewPeerRegistry() *PeerRegistry {
 func (r *PeerRegistry) Upsert(p Peer) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// MAC 合并：同一台机器换了 IP（DHCP）后 key 变化，但 MAC 不变——
+	// 用 MAC 识别同一台机器，避免朋友列表出现重复条目（旧条目静默移除，
+	// 前端下次快照刷新即消失）。MAC 为空（旧版节点）不参与合并。
+	if p.MAC != "" {
+		for k, old := range r.peers {
+			if k != p.Key && old.MAC == p.MAC {
+				delete(r.peers, k)
+				break // 只合并一条（同 MAC 多 key 的极端情况按最新处理）
+			}
+		}
+	}
 	_, isNew := r.peers[p.Key]
 	p.LastSeen = nowMs()
 	p.Online = true

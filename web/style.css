@@ -74,6 +74,7 @@ body{
 .peer-item .pinfo{flex:1;min-width:0;}
 .peer-item .pname{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .peer-item .pip{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.peer-item .pmac{font-size:10px;color:var(--muted);opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;}
 .peer-item .badge{
   position:absolute;right:8px;top:8px;background:var(--red);color:#fff;
   border-radius:9px;padding:0 6px;font-size:11px;font-weight:600;

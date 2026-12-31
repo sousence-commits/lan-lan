@@ -3,6 +3,7 @@ package lan
 // NetUtils.go — 本机信息 / 平台标识（对应 C++ 版 NetUtils.cpp 的纯查询部分）
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"runtime"
@@ -15,6 +16,7 @@ type LocalInfo struct {
 	HostName     string   // 主机名
 	IPs          []string // 本机所有 IPv4（点分十进制）
 	PreferredIP  string   // 首选 IPv4
+	MACs         []string // 本机所有网卡 MAC（小写冒号分隔）——识别同一台机器用（IP 会变、名称可能重复）
 }
 
 // GetLocalInfo 获取本机信息
@@ -50,6 +52,11 @@ func GetLocalInfo() LocalInfo {
 					continue
 				}
 				info.IPs = append(info.IPs, s)
+			}
+			// 网卡 MAC：识别同一台机器用（比 IP 更可靠——IP 会变、名称可能重复）；
+			// 跳过无效/全零 MAC（部分虚拟网卡会出现）
+			if ha := ifi.HardwareAddr; len(ha) >= 6 && !isZeroMAC(ha) {
+				info.MACs = append(info.MACs, formatMAC(ha))
 			}
 		}
 	}
@@ -93,4 +100,24 @@ func PlatformName() string {
 	default:
 		return "linux"
 	}
+}
+
+// formatMAC 规范化为小写冒号分隔（取前 6 字节，兼容 EUI-64 的 8 字节形式）
+func formatMAC(ha net.HardwareAddr) string {
+	if len(ha) < 6 {
+		return ""
+	}
+	b := make([]byte, 6)
+	copy(b, ha[:6])
+	return fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5])
+}
+
+// isZeroMAC 全零 MAC 视为无效（部分虚拟网卡会出现）
+func isZeroMAC(ha net.HardwareAddr) bool {
+	for _, b := range ha[:6] {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
