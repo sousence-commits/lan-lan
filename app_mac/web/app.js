@@ -33,7 +33,17 @@ function hashStr(s){ let h=0; for(let i=0;i<s.length;i++){ h=((h<<5)-h+s.charCod
 function avatarColor(name){ const h=hashStr(name||'?')%360; return 'hsl('+h+',68%,44%)'; }
 function avatarChar(name){ const t=(name||'?').trim(); return t? t.charAt(0).toUpperCase() : '?'; }
 function fmtSize(b){ const u=['B','KB','MB','GB','TB']; let i=0,v=b; while(v>=1024&&i<4){v/=1024;i++;} return v.toFixed(v>=100||i===0?0:1)+' '+u[i]; }
-function fmtTime(d){ return new Date(d).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}); }
+// 消息时间智能显示：今天显示「HH:mm」；更早显示「月-日 HH:mm」（跨年补年份）
+function fmtTime(d){
+  const dt=new Date(d);
+  const now=new Date();
+  const p=n=>String(n).padStart(2,'0');
+  const hm=p(dt.getHours())+':'+p(dt.getMinutes());
+  const sameDay=dt.getFullYear()===now.getFullYear() && dt.getMonth()===now.getMonth() && dt.getDate()===now.getDate();
+  if(sameDay) return hm;
+  const md=(dt.getMonth()+1)+'-'+p(dt.getDate());
+  return (dt.getFullYear()!==now.getFullYear()? dt.getFullYear()+'-' : '')+md+' '+hm;
+}
 function esc(s){ const d=document.createElement('div'); d.textContent=s; return d.innerHTML; }
 function shortLabel(p){ const parts=String(p).split(/[\\/]/); const b=parts[parts.length-1]; return b||p; }
 
@@ -126,12 +136,13 @@ function renderChat(mode){
   box.innerHTML='';
   const selfName=self? self.name : '';
   msgs.forEach(m=>{ box.appendChild(buildMsgRow(m, p.name, selfName)); });
-  // 滚动策略：新消息到达且人在底部 → 自动滚到最新；上翻加载历史 → 保持阅读位置；其余不打断
+  // 滚动策略：'bottom'=滚到最新（发消息/切换朋友/初始加载用）；'preserve'=上翻加载历史保持阅读位置；
+  // 'none'：不打断，恢复原阅读位置；缺省：人在底部则滚到最新（新消息自动追底），否则保持原阅读位置（上翻不打断）
   if(mode==='bottom' || (mode===undefined && nearBottom)){
     box.scrollTop=box.scrollHeight;
   }else if(mode==='preserve'){
     box.scrollTop=prevTop + (box.scrollHeight - prevH);
-  }else{ // 'none' 或缺省且不在底部：恢复原阅读位置（新消息只追加在底部，上方内容不变）
+  }else{ // 'none'：不打断，恢复原阅读位置
     box.scrollTop=prevTop;
   }
 }
@@ -301,9 +312,8 @@ function handleEvent(e){
       const k=e.peerKey||'';
       const p=peers[k];
       const name=p? p.name : (e.peer||'对方');
-      addMessage(k,'in','text',e.text,name,0,0,'','',0);
-      if(k===selectedKey) renderChat();
-      else { unread[k]=(unread[k]||0)+1; renderPeers(); }
+      addMessage(k,'in','text',e.text,name,0,0,'','',0); // 选中该朋友时 addMessage 已处理滚动
+      if(k!==selectedKey){ unread[k]=(unread[k]||0)+1; renderPeers(); }
       notifyIfDistracted(k, '收到消息 · '+name, String(e.text||'').slice(0,100));
       break;
     }
@@ -311,9 +321,8 @@ function handleEvent(e){
       const k=e.peerKey||'';
       const p=peers[k];
       const name=p? p.name : (e.peer||'对方');
-      addMessage(k,'in','image','',name,e.size||0,0,'','',e.imgId||0);
-      if(k===selectedKey) renderChat();
-      else { unread[k]=(unread[k]||0)+1; renderPeers(); }
+      addMessage(k,'in','image','',name,e.size||0,0,'','',e.imgId||0); // 选中该朋友时 addMessage 已处理滚动
+      if(k!==selectedKey){ unread[k]=(unread[k]||0)+1; renderPeers(); }
       notifyIfDistracted(k, '收到图片 · '+name, (e.name||'图片')+'（'+fmtSize(e.size||0)+'）');
       break;
     }
@@ -383,8 +392,12 @@ function addMessage(key, dir, kind, text, name, size, fileId, status, reason, im
   if(key===selectedKey){
     const box=$('chatMessages');
     const nearBottom=(box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
-    renderChat(); // 智能滚动：在底部则自动滚到最新，否则保持阅读位置
-    if(dir==='in' && !nearBottom) showNewMsgPill(); // 上翻历史时收到新消息：给出「回到底部」提示
+    if(dir==='out'){
+      renderChat('bottom'); // 自己发出的消息：滚到最新（确保新气泡可见）
+    }else{
+      renderChat(); // 收到的消息：人在底部则自动追底，否则保持阅读位置（不打断）
+      if(!nearBottom) showNewMsgPill(); // 上翻历史时收到新消息：给出「回到底部」提示
+    }
   }
 }
 function updateSelfInfo(){ if(self) $('selfText').textContent=self.name+'（'+self.ip+'）'; }
@@ -438,7 +451,7 @@ function selectPeer(key){
   ensureNotification(); // 用户手势下再请求一次通知权限（更易获授权）
   renderPeers();
   loadHistory(key); // 异步加载首屏（最近一页），到达后自动重绘
-  renderChat(); $('msgInput').focus();
+  renderChat('bottom'); $('msgInput').focus(); // 切换朋友：滚到最新（有历史时可见最新一条）
 }
 
 // 统一发送：文字 + 待发送附件（粘贴截图 / 拖拽 / 选择文件）一起发出
@@ -504,18 +517,18 @@ function sendFile(file){
     if(d.ok){
       transfers[d.fileId]={name:file.name, transferred:0, total:file.size, dir:'out', status:'sending'};
       for(const m of arr){ if(m.fileId===upKey){ m.fileId=d.fileId; m.status=''; break; } }
-      renderChat();
+      renderChat('bottom');
       toast('已发起传输：'+file.name);
     }else{
       for(const m of arr){ if(m.fileId===upKey){ m.status='fail'; m.reason=d.error||'发起失败'; break; } }
-      renderChat();
+      renderChat('bottom');
       toast('发起传输失败：'+(d.error||''), true);
     }
   }).catch((err)=>{
     delete uploads[upKey];
     const arr=messages[selectedKey]||[];
     for(const m of arr){ if(m.fileId===upKey){ m.status='fail'; m.reason=(err&&err.message)||'上传失败'; break; } }
-    renderChat();
+    renderChat('bottom');
     toast('上传失败：'+((err&&err.message)||'网络'), true);
   });
 }
