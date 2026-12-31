@@ -314,15 +314,17 @@ func (n *Node) handleFileStream(conn net.Conn, peerIP string, peerPort uint16) {
 // ---------- 对外 API ----------
 
 // isSelfPeer 该 peer 是否其实是本机自己。
-// 按 MAC 识别（主判据）：对端声称的 MAC 属于本机全部网卡 + 本机服务端口 => 自己实例。
+// 按 MAC 识别（主判据）：对端声称的 MAC 属于本机全部网卡（含虚拟网卡）=> 自己。
 // 不用 IP 匹配（IP 会变、名称可能重复）；对端无 MAC（旧版）时回退按本机 IP 识别。
-// 同机多开不同端口（端口自动避让）是另一实例，不过滤。
+//
+// 同机多开（端口自动避让后的第二、第三个实例）也一并排除：它们与当前实例共享
+// 同一个 UDP 发现端口（SO_REUSEPORT），广播彼此环回，对端看到的「另一个我」
+// 没有任何意义，留着只会让朋友列表出现重复/自己。
+// 注意：这依赖 MAC 判据，旧版节点（无 MAC）只能按 IP+服务端口识别，
+// 同机多开的旧版实例仍会显示 —— 这是协议兼容的必要妥协。
 func (n *Node) isSelfPeer(p Peer) bool {
 	if p.MAC != "" {
-		if p.Port != n.cfg.ServicePort {
-			return false // 同机多开（不同端口）是另一实例，保留
-		}
-		return n.isSelfMAC(p.MAC)
+		return n.isSelfMAC(p.MAC) // 本机网卡 MAC（含虚拟网卡）=> 是自己，不区分端口
 	}
 	// 兜底：对端无 MAC（旧版）时按本机 IP + 服务端口识别
 	if p.Port != n.cfg.ServicePort {

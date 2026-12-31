@@ -17,6 +17,7 @@ type LocalInfo struct {
 	IPs          []string // 本机所有 IPv4（点分十进制）
 	PreferredIP  string   // 首选 IPv4
 	MACs         []string // 本机所有网卡 MAC（小写冒号分隔）——识别同一台机器用（IP 会变、名称可能重复）
+	PrefMAC      string   // 首选网卡 MAC（与实际发广播的网卡一致；识别自己用，见 primaryMAC）
 }
 
 // GetLocalInfo 获取本机信息
@@ -37,6 +38,7 @@ func GetLocalInfo() LocalInfo {
 			if ifi.Flags&net.FlagLoopback != 0 {
 				continue
 			}
+			var ips []string
 			addrs, _ := ifi.Addrs()
 			for _, a := range addrs {
 				ipnet, ok := a.(*net.IPNet)
@@ -51,12 +53,21 @@ func GetLocalInfo() LocalInfo {
 				if strings.HasPrefix(s, "127.") || strings.HasPrefix(s, "0.") {
 					continue
 				}
-				info.IPs = append(info.IPs, s)
+				ips = append(ips, s)
 			}
+			info.IPs = append(info.IPs, ips...)
 			// 网卡 MAC：识别同一台机器用（比 IP 更可靠——IP 会变、名称可能重复）；
 			// 跳过无效/全零 MAC（部分虚拟网卡会出现）
 			if ha := ifi.HardwareAddr; len(ha) >= 6 && !isZeroMAC(ha) {
-				info.MACs = append(info.MACs, formatMAC(ha))
+				m := formatMAC(ha)
+				info.MACs = append(info.MACs, m)
+				// 首选 MAC = 与实际发广播的网卡（带 IPv4 的那块）一致的 MAC。
+				// 不能取 MACs[0]：macOS 上 Thunderbolt/网桥等虚拟网卡（anpi*/bridge*）
+				// 排在物理网卡前面，会把「另一块网卡的 MAC」当成自己发出去，
+				// 而真正收发用的 en0 的 MAC 不在其中 => 自己把自己认成朋友。
+				if len(ips) > 0 && info.PrefMAC == "" {
+					info.PrefMAC = m
+				}
 			}
 		}
 	}
@@ -65,6 +76,10 @@ func GetLocalInfo() LocalInfo {
 		info.PreferredIP = "127.0.0.1"
 	} else {
 		info.PreferredIP = info.IPs[0]
+	}
+	// 找不到带 IPv4 的网卡时（极少数环境），退回第一块有效网卡的 MAC
+	if info.PrefMAC == "" && len(info.MACs) > 0 {
+		info.PrefMAC = info.MACs[0]
 	}
 	return info
 }

@@ -35,14 +35,14 @@ func NewPeerRegistry() *PeerRegistry {
 func (r *PeerRegistry) Upsert(p Peer) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// MAC 合并：同一台机器换了 IP（DHCP）后 key 变化，但 MAC 不变——
-	// 用 MAC 识别同一台机器，避免朋友列表出现重复条目（旧条目静默移除，
-	// 前端下次快照刷新即消失）。MAC 为空（旧版节点）不参与合并。
+	// MAC 合并：同一台机器换 IP（DHCP）或换服务端口（同机多开、端口自动避让）后
+	// key 变化，但 MAC 不变——用 MAC 识别同一台机器，避免朋友列表出现重复条目
+	// （旧条目静默移除，前端下次快照刷新即消失）。MAC 为空（旧版节点）不参与合并。
+	// 只保留最新一条：同机多实例彼此环回广播，若都不合并会留下多条「自己」。
 	if p.MAC != "" {
 		for k, old := range r.peers {
 			if k != p.Key && old.MAC == p.MAC {
 				delete(r.peers, k)
-				break // 只合并一条（同 MAC 多 key 的极端情况按最新处理）
 			}
 		}
 	}

@@ -513,13 +513,14 @@ func TestSelfPeerFilter(t *testing.T) {
 	sameMacOtherPort := Peer{Key: "192.168.1.5:7000", Name: "local2", IP: "192.168.1.5", Port: 7000, MAC: "aa:11:22:33:44:55"} // 同机多开（端口自动避让）
 	remote := Peer{Key: "192.168.2.7:6518", Name: "remote", IP: "192.168.2.7", Port: 6518, MAC: "cc:11:22:33:44:55"}
 	if !n.isSelfPeer(selfPeer) {
-		t.Fatal("自己实例应被识别（MAC 匹配 + 同服务端口）")
+		t.Fatal("自己实例应被识别（MAC 匹配）")
 	}
 	if !n.isSelfPeer(otherNic) {
-		t.Fatal("本机另一网卡 MAC + 同服务端口应识别为自己（环回注册场景）")
+		t.Fatal("本机另一网卡 MAC 应识别为自己（环回注册场景）")
 	}
-	if n.isSelfPeer(sameMacOtherPort) {
-		t.Fatal("同机不同端口的另一实例不应被过滤")
+	// 同机多开（端口自动避让）也排除：共享发现端口彼此环回，留着会让列表出现「另一个我」
+	if !n.isSelfPeer(sameMacOtherPort) {
+		t.Fatal("同机多开的另一实例应被排除（同 MAC、不同端口）")
 	}
 	if n.isSelfPeer(remote) {
 		t.Fatal("远程朋友不应被过滤")
@@ -601,6 +602,61 @@ func TestMACMerge(t *testing.T) {
 	r.Upsert(Peer{Key: "192.168.1.40:6518", Name: "pcD", IP: "192.168.1.40", Port: 6518, MAC: "cc:cc:cc:cc:cc:cc"})
 	if r.Count() != 4 {
 		t.Fatalf("不同 MAC 不应合并: got %d", r.Count())
+	}
+	// 同 MAC 换服务端口（同机多开、端口自动避让）：合并为一条，不留「另一个我」
+	r.Upsert(Peer{Key: "192.168.1.10:7000", Name: "pcA", IP: "192.168.1.10", Port: 7000, MAC: "aa:bb:cc:dd:ee:ff"})
+	if r.Count() != 4 {
+		t.Fatalf("同 MAC 换端口应合并为一条: got %d", r.Count())
+	}
+	if _, ok := r.Get("192.168.1.10:6518"); ok {
+		t.Fatal("同 MAC 的旧端口条目应被移除")
+	}
+	if p, ok := r.Get("192.168.1.10:7000"); !ok || p.Port != 7000 {
+		t.Fatal("应保留最新端口条目")
+	}
+}
+
+// TestPrefMACNotFirstNIC 回归测试：macOS 上 Thunderbolt 网桥（anpi*）、bridge* 等
+// 虚拟网卡排在物理网卡前面，GetLocalInfo 的 MACs[0] 会是虚拟网卡的 MAC，
+// 而真正收发数据的物理网卡（带 IPv4 的那块）MAC 不同。
+// 发现包必须携带「收发网卡」的 MAC（PrefMAC），否则对端按 MAC 认自己时认不出来，
+// 把自己注册成朋友 —— 即「朋友列表里出现自己」。
+func TestPrefMACNotFirstNIC(t *testing.T) {
+	// 模拟本机：虚拟网卡 anpi1（无 IPv4）在前，物理网卡 en0（有 IPv4）在后
+	info := LocalInfo{
+		ComputerName: "myMac", HostName: "myMac.local",
+		IPs:         []string{"192.168.1.112"},
+		PreferredIP: "192.168.1.112",
+		MACs:        []string{"b2:7c:31:33:aa:6a", "60:3e:5f:35:9a:3f"},
+		PrefMAC:     "60:3e:5f:35:9a:3f", // 带 IPv4 的 en0
+	}
+	got := primaryMAC(info)
+	if got != "60:3e:5f:35:9a:3f" {
+		t.Fatalf("发现包应携带收发网卡的 MAC，got %q（MACs[0]=%q 是虚拟网卡）", got, info.MACs[0])
+	}
+	// 发现包解码后 MAC 一致（对端据此认出自己）
+	p := DiscPacket{Cmd: DiscAnnounce, Name: info.ComputerName, Host: info.HostName,
+		IP: info.PreferredIP, Port: 41232, OS: 1, Seq: 1, MAC: got}
+	back, ok := DecodeDisc(EncodeDisc(p))
+	if !ok || back.MAC != got {
+		t.Fatalf("MAC 往返不符: ok=%v mac=%q", ok, back.MAC)
+	}
+	// 对端看到这条包时应认出是自己（本机全部网卡 MAC 都算自己）
+	peerOnOtherSide := Peer{Key: "192.168.1.112:41232", Name: info.ComputerName,
+		IP: info.PreferredIP, Port: 41232, MAC: back.MAC}
+	self := LocalInfo{MACs: info.MACs, PreferredIP: info.PreferredIP}
+	d := &Discovery{self: self}
+	if !d.isSelfMAC(peerOnOtherSide.MAC) {
+		t.Fatal("对端应按本机网卡 MAC 认出自己（否则朋友列表出现自己）")
+	}
+	// 无带 IPv4 网卡时退回 MACs[0]（少数环境）
+	info2 := LocalInfo{MACs: []string{"aa:bb:cc:dd:ee:ff"}}
+	if primaryMAC(info2) != "aa:bb:cc:dd:ee:ff" {
+		t.Fatal("无 PrefMAC 时应退回第一块有效网卡 MAC")
+	}
+	// 完全无网卡 MAC：为空（旧版兼容，对端按 IP 兜底识别）
+	if primaryMAC(LocalInfo{}) != "" {
+		t.Fatal("无 MAC 时应为空")
 	}
 }
 // TestDiscoverySharedPort 验证发现端口共享绑定：

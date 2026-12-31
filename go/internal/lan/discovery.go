@@ -49,8 +49,15 @@ func (d *Discovery) buildOwn(cmd uint8) DiscPacket {
 	}
 }
 
-// primaryMAC 本机首选网卡 MAC（供发现包携带，识别同一台机器用；无 MAC 时为空）
+// primaryMAC 本机首选网卡 MAC（供发现包携带，识别同一台机器用；无 MAC 时为空）。
+// 必须是「与实际收发数据的网卡一致」的 MAC —— 用 GetLocalInfo 算好的 PrefMAC。
+// 不能退回 MACs[0]：macOS 上虚拟网卡（Thunderbolt 网桥 anpi*、bridge* 等）排在
+// 物理网卡前面，MACs[0] 会是另一块网卡的 MAC，对端按 MAC 认自己时会认不出来，
+// 于是把自己注册成朋友（朋友列表里出现自己）。
 func primaryMAC(self LocalInfo) string {
+	if self.PrefMAC != "" {
+		return self.PrefMAC
+	}
 	if len(self.MACs) == 0 {
 		return ""
 	}
@@ -172,10 +179,12 @@ func (d *Discovery) run() {
 		if !ok {
 			continue
 		}
-		// 防呆：对端声称的 MAC 属于本机全部网卡 + 同服务端口 => 是本实例的广播被环回
-		//（多网卡/虚拟网卡机器上广播可能以另一块网卡的 IP 作为源地址回来）。
-		// 按 MAC 识别自己，不依赖 IP（IP 会变、名称可能重复），不注册为朋友
-		if p.MAC != "" && d.isSelfMAC(p.MAC) && p.Port == d.cfg.ServicePort {
+		// 防呆：对端声称的 MAC 属于本机全部网卡（含虚拟网卡）=> 是本机广播被环回。
+		// macOS 上 Thunderbolt 网桥（anpi*）、bridge* 等虚拟网卡排在物理网卡前面，
+		// 广播可能以另一块网卡的 MAC/IP 作为源地址回来；同机多实例（端口自动避让）
+		// 也共享发现端口彼此环回。按 MAC 识别自己，不依赖 IP 与端口
+		//（IP 会变、名称可能重复），不注册为朋友。
+		if p.MAC != "" && d.isSelfMAC(p.MAC) {
 			continue
 		}
 		// 兜底：本机取不到 MAC（或对端旧版无 MAC）时，按本机 IP + 服务端口识别自己
@@ -215,8 +224,9 @@ func (d *Discovery) run() {
 	}
 }
 
-// isSelfMAC mac 是否属于本机（含所有网卡，不只 PreferredIP——多网卡/虚拟网卡机器
-// 上自己的广播可能以另一块网卡的 IP 作为源地址回来，只比对 PreferredIP 会把自己注册成朋友）。
+// isSelfMAC mac 是否属于本机（含所有网卡，不只 PreferredIP——macOS 上 Thunderbolt
+// 网桥 anpi*、bridge* 等虚拟网卡排在物理网卡前面，自己的广播可能以另一块网卡的
+// MAC/IP 作为源地址回来；只比对首选网卡会把自己注册成朋友，即「朋友列表里出现自己」）。
 // 这是识别自己的主判据：MAC 不随 IP 变化、也不与别人重复（相对名称而言）
 func (d *Discovery) isSelfMAC(mac string) bool {
 	if mac == "" {
