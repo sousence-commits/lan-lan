@@ -105,6 +105,12 @@ type RecvSession struct {
 	ioMu     sync.Mutex // 保护并发 WriteAt
 	received atomic.Int64
 	complete atomic.Bool
+	// 接收端速度采样：HandleStreamChunk 被多个流并发、高频（每分块一次）调用，
+	// 速度按 100ms 窗口节流采样，窗口内复用上次估计值（见 sampleSpeed）
+	speedMu    sync.Mutex
+	speedBytes int64
+	speedTime  time.Time
+	lastSpeed  float64
 }
 
 func (rs *RecvSession) close() {
@@ -130,6 +136,27 @@ func (rs *RecvSession) closeAndRemove() {
 	if rs.ReceivePath != "" {
 		_ = os.Remove(rs.ReceivePath)
 	}
+}
+
+// sampleSpeed 计算接收速度（字节/秒）。HandleStreamChunk 被多个流并发、高频（每分块一次）调用，
+// 故按 100ms 窗口节流采样：达到窗口才按字节增量更新速度，否则复用上次估计值。
+// 首次调用只建立基准（返回 0，前端暂不显示速度），避免除以 0 或失真。
+func (rs *RecvSession) sampleSpeed(recvNow int64) float64 {
+	rs.speedMu.Lock()
+	defer rs.speedMu.Unlock()
+	now := time.Now()
+	if rs.speedTime.IsZero() {
+		rs.speedBytes = recvNow
+		rs.speedTime = now
+		return 0
+	}
+	dt := now.Sub(rs.speedTime).Seconds()
+	if dt >= 0.1 { // 100ms 窗口：按增量更新速度
+		rs.lastSpeed = float64(recvNow-rs.speedBytes) / dt
+		rs.speedBytes = recvNow
+		rs.speedTime = now
+	}
+	return rs.lastSpeed
 }
 
 // ---------- 管理器 ----------
@@ -493,7 +520,7 @@ func (m *TransferManager) HandleStreamChunk(fileID uint32, offset uint64, data [
 	recvNow := rs.received.Add(int64(len(data)))
 	m.ev.Push(Event{Type: EvFileProgress, FileID: fileID, FileName: rs.FileName,
 		PeerID: rs.Peer.Key, PeerName: rs.Peer.Name,
-		Transferred: uint64(recvNow), Total: rs.TotalSize})
+		Transferred: uint64(recvNow), Total: rs.TotalSize, SpeedBps: rs.sampleSpeed(recvNow)})
 	// 完成判定（CAS 保证只有一个流进入完成块：避免重复发 DONE / 双重关句柄）
 	if uint64(recvNow) >= rs.TotalSize && rs.complete.CompareAndSwap(false, true) {
 		rs.close()

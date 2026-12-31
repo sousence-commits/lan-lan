@@ -33,6 +33,8 @@ function hashStr(s){ let h=0; for(let i=0;i<s.length;i++){ h=((h<<5)-h+s.charCod
 function avatarColor(name){ const h=hashStr(name||'?')%360; return 'hsl('+h+',68%,44%)'; }
 function avatarChar(name){ const t=(name||'?').trim(); return t? t.charAt(0).toUpperCase() : '?'; }
 function fmtSize(b){ const u=['B','KB','MB','GB','TB']; let i=0,v=b; while(v>=1024&&i<4){v/=1024;i++;} return v.toFixed(v>=100||i===0?0:1)+' '+u[i]; }
+// 传输速度格式化（字节/秒 -> 人类可读），与 fmtSize 同风格
+function fmtSpeed(bps){ const u=['B/s','KB/s','MB/s','GB/s','TB/s']; let i=0,v=bps; while(v>=1024&&i<4){v/=1024;i++;} return v.toFixed(v>=100||i===0?0:1)+' '+u[i]; }
 // 消息时间智能显示：今天显示「HH:mm」；更早显示「月-日 HH:mm」（跨年补年份）
 function fmtTime(d){
   const dt=new Date(d);
@@ -250,7 +252,10 @@ function progressText(t){
   // 取消：对端取消显示「对方已取消」，本机取消显示「已取消」
   if(t.status==='cancel') return (t.reason && t.reason.indexOf('对端')>=0) ? '对方已取消' : '已取消';
   if(t.status==='fail') return '✗ '+(t.reason||'失败');
-  return pct+'% · '+fmtSize(t.transferred)+' / '+fmtSize(t.total);
+  // 进行中：百分比 · 已传/总 · 速度（速度未就绪时不显示）
+  let txt=pct+'% · '+fmtSize(t.transferred)+' / '+fmtSize(t.total);
+  if(t.speed>0) txt+=' · '+fmtSpeed(t.speed);
+  return txt;
 }
 
 // 就地更新已渲染的进度面板（不整页重绘）
@@ -345,7 +350,8 @@ function handleEvent(e){
     }
     case 'progress': {
       const t=transfers[e.fileId];
-      if(t){ t.transferred=e.transferred; t.total=e.total; updateTransferUI(e.fileId); }
+      // e.speed 为字节/秒（后端按 100ms 窗口采样；仅 >0 时下发）。进行中显示速度
+      if(t){ t.transferred=e.transferred; t.total=e.total; t.speed=e.speed||0; updateTransferUI(e.fileId); }
       break;
     }
     case 'done': {
