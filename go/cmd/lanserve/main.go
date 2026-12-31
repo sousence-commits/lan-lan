@@ -723,18 +723,20 @@ func main() {
 
 	setConsoleUTF8()
 
-	// 端口自动避让：HTTP / 核心 TCP / UDP 发现端口作为一组整体顺延，
-	// 保持 service = http - 1、disc = http - 2，避免同机多实例端口互相撞号。
-	chosenHTTP, freeService, freeDisc := 0, 0, 0
+	// 端口自动避让：HTTP / 核心 TCP 端口作为一组整体顺延（保持 service = http - 1），
+	// 避免同机多实例端口互相撞号。
+	// 注意：UDP 发现端口固定为默认 41231，不参与顺延——发现频道必须局域网统一，
+	// 顺延后的实例若换了发现端口，就和其它机器（默认 41231）互相收不到广播，朋友列表会空。
+	// 同机多实例共享发现端口由 Discovery 的 SO_REUSEPORT/SO_REUSEADDR 保证。
+	chosenHTTP, freeService := 0, 0
 	for off := 0; off < 100; off++ {
 		h := httpPort + off
 		s := h - 1
-		d := h - 2
-		if h > 65535 || d < 1 {
+		if h > 65535 || s < 1 {
 			break
 		}
 		if tcpPortAvailable(h) && tcpPortAvailable(s) {
-			chosenHTTP, freeService, freeDisc = h, s, d
+			chosenHTTP, freeService = h, s
 			break
 		}
 	}
@@ -742,6 +744,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "[lanserve] 未找到可用端口（HTTP 起始", httpPort, "）")
 		os.Exit(1)
 	}
+	freeDisc := int(lan.DefaultDiscPort)
 
 	// web 根目录
 	webRoot := webRootOverride

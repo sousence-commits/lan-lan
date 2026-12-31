@@ -86,8 +86,9 @@ func (d *Discovery) Start() error {
 	if d.running.Load() {
 		return nil
 	}
-	addr := &net.UDPAddr{IP: net.IPv4zero, Port: int(d.cfg.DiscPort)}
-	conn, err := net.ListenUDP("udp4", addr)
+	// 共享绑定：发现端口固定不随 HTTP/TCP 顺延，同机多实例靠 SO_REUSEPORT/SO_REUSEADDR
+	// 共享同一发现端口，避免顺延后的实例掉出局域网发现频道（朋友列表为空）
+	conn, err := listenUDPReuse(int(d.cfg.DiscPort))
 	if err != nil {
 		d.ev.Push(Event{Type: EvLog, Text: "发现: 绑定端口 " + strconv.Itoa(int(d.cfg.DiscPort)) + " 失败: " + err.Error()})
 		return err
@@ -195,13 +196,13 @@ func (d *Discovery) run() {
 			if isNew || wasOffline {
 				d.ev.Push(Event{Type: EvPeerJoin, PeerID: key, PeerName: p.Name, PeerIP: np.IP, Status: p.OS})
 			}
-			// 对 ANNOUNCE 回 ANSWER（与 C++ 版一致：发到对方服务端口，属冗余应答，对方会丢弃）
+			// 对 ANNOUNCE 回 ANSWER（冗余应答；发现端口全网统一，回发现端口才能被收到）
 			if p.Cmd == DiscAnnounce {
-				d.sendPacket(DiscAnswer, orDefault(p.IP, srcIP(src)), p.Port)
+				d.sendPacket(DiscAnswer, orDefault(p.IP, srcIP(src)), d.cfg.DiscPort)
 			}
 		case DiscWho:
-			// 有人探测，回 HERE（单播，与 C++ 版一致发到对方声明的端口）
-			d.sendPacket(DiscHere, srcIP(src), p.Port)
+			// 有人探测，回 HERE（单播到对方的发现端口；广播被 AP 隔离时靠这条兜底）
+			d.sendPacket(DiscHere, srcIP(src), d.cfg.DiscPort)
 		case DiscExit:
 			d.reg.Remove(key)
 			d.ev.Push(Event{Type: EvPeerLeave, PeerID: key, PeerName: p.Name, PeerIP: p.IP})

@@ -603,3 +603,19 @@ func TestMACMerge(t *testing.T) {
 		t.Fatalf("不同 MAC 不应合并: got %d", r.Count())
 	}
 }
+// TestDiscoverySharedPort 验证发现端口共享绑定：
+// 发现端口固定不随 HTTP/TCP 顺延，同机多实例（端口顺延后的第二个实例）仍能绑定
+// 同一发现端口，不会因端口被占而掉出局域网发现频道（否则朋友列表为空）。
+func TestDiscoverySharedPort(t *testing.T) {
+	const port = 42199
+	c1, err := listenUDPReuse(port)
+	if err != nil {
+		t.Skipf("UDP 端口 %d 被占用，跳过: %v", port, err)
+	}
+	defer c1.Close()
+	c2, err := listenUDPReuse(port)
+	if err != nil {
+		t.Fatalf("第二个实例共享发现端口 %d 绑定失败: %v", port, err)
+	}
+	c2.Close()
+}
